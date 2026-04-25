@@ -4,13 +4,13 @@
 
 #include <atomic>
 #include <condition_variable>
-#include <deque>
+#include <vector>
 #include <mutex>
 
 class StreamingIndex
 {
   private:
-    std::deque<std::shared_ptr<const PackedStrings>> chunks_;
+    std::vector<std::shared_ptr<const PackedStrings>> chunks_;
     mutable std::mutex mutex_;
     mutable std::condition_variable chunk_available_;
     size_t total_files_{0};
