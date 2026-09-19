@@ -73,10 +73,10 @@ void expect_chunked_index(const fs::path &root,
     std::set<std::string> indexed;
     for (size_t c = 0; c < index.get_available_chunks(); ++c) {
         const auto chunk = index.get_chunk(c);
-        expect(chunk->size() <= indexer::CHUNK_SIZE,
+        expect(chunk->size() <= indexer::MAX_CHUNK_SIZE,
                context + ": chunk " + std::to_string(c) + " has " +
                    std::to_string(chunk->size()) + " entries, limit is " +
-                   std::to_string(indexer::CHUNK_SIZE));
+                   std::to_string(indexer::MAX_CHUNK_SIZE));
         for (const auto entry : *chunk) {
             indexed.emplace(entry);
         }
@@ -99,7 +99,7 @@ void test_flat_root_is_chunked()
 {
     const TempDir dir("flat");
     const auto files =
-        create_files(dir.path, (3 * indexer::CHUNK_SIZE) + 17, "flat");
+        create_files(dir.path, (3 * indexer::MAX_CHUNK_SIZE) + 17, "flat");
     expect_chunked_index(dir.path, files, "flat root");
 }
 
@@ -112,18 +112,18 @@ void test_expanded_subdirectories_are_chunked()
     for (int d = 0; d < 3; ++d) {
         const auto sub =
             create_files(dir.path / ("sub" + std::to_string(d)),
-                         indexer::CHUNK_SIZE + 500, "sub" + std::to_string(d));
+                         indexer::MAX_CHUNK_SIZE + 500, "sub" + std::to_string(d));
         files.insert(sub.begin(), sub.end());
     }
     expect_chunked_index(dir.path, files, "expanded subdirectories");
 }
 
 // End to end: the ranker must finish and find a file that sits beyond the
-// first CHUNK_SIZE entries.
+// first MAX_CHUNK_SIZE entries.
 void test_ranker_finds_file_in_large_root()
 {
     const TempDir dir("ranker");
-    create_files(dir.path, (2 * indexer::CHUNK_SIZE) + 100, "bulk");
+    create_files(dir.path, (2 * indexer::MAX_CHUNK_SIZE) + 100, "bulk");
     const auto needle = dir.path / "zz_needle_unique.txt";
     std::ofstream{needle};
 

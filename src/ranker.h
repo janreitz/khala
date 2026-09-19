@@ -152,7 +152,7 @@ class StreamingRanker
             return score < other.score;
         }
     };
-    static_assert(indexer::CHUNK_SIZE <=
+    static_assert(indexer::MAX_CHUNK_SIZE <=
                       std::numeric_limits<
                           decltype(StreamingRankResult::local_idx)>::max(),
                   "local index type can't represent all local chunk indices");

@@ -190,7 +190,8 @@ void StreamingRanker::process_chunks()
                 local_results.reserve(chunk_size /
                                       4); // estimate ~25% match rate
 
-                for (uint16_t i = 0; i < chunk_size; ++i) {
+                assert(chunk_size <= indexer::MAX_CHUNK_SIZE);
+                for (decltype(StreamingRankResult::local_idx) i = 0; i < chunk_size; ++i) {
                     const auto score = fuzzy::fuzzy_score_5_simd(
                         chunk->at(i), current_request_.query);
 

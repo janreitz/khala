@@ -102,7 +102,7 @@ void scan_subtree_streaming(const fs::path &root,
                             StreamingIndex &index)
 {
     PackedStrings current_chunk;
-    current_chunk.reserve(CHUNK_SIZE, platform::MAX_PATH_LENGTH);
+    current_chunk.reserve(MAX_CHUNK_SIZE, platform::MAX_PATH_LENGTH);
 
     try {
         for (auto it = fs::recursive_directory_iterator(
@@ -122,7 +122,7 @@ void scan_subtree_streaming(const fs::path &root,
             if (it->is_regular_file() || it->is_directory()) {
                 platform::push_path(current_chunk, it->path());
 
-                if (current_chunk.size() >= CHUNK_SIZE) {
+                if (current_chunk.size() >= MAX_CHUNK_SIZE) {
                     index.add_chunk(std::move(current_chunk));
                     current_chunk = PackedStrings{};
                 }
@@ -185,7 +185,7 @@ void scan_filesystem_streaming(const std::set<fs::path> &root_paths,
                 } else if (entry.is_regular_file()) {
                     platform::push_path(root_files, entry.path());
 
-                    if (root_files.size() >= CHUNK_SIZE) {
+                    if (root_files.size() >= MAX_CHUNK_SIZE) {
                         index.add_chunk(std::move(root_files));
                         root_files = PackedStrings{};
                     }

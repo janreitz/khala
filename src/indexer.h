@@ -12,7 +12,7 @@ namespace fs = std::filesystem;
 
 namespace indexer
 {
-constexpr size_t CHUNK_SIZE = 1024;
+constexpr size_t MAX_CHUNK_SIZE = 1024;
 
 PackedStrings scan_filesystem_parallel(const std::set<std::filesystem::path> &root_paths,
                                       const std::set<fs::path> &ignore_dirs = {},
