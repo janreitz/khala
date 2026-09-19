@@ -184,6 +184,11 @@ void scan_filesystem_streaming(const std::set<fs::path> &root_paths,
                     to_expand.push_back(entry.path());
                 } else if (entry.is_regular_file()) {
                     platform::push_path(root_files, entry.path());
+
+                    if (root_files.size() >= CHUNK_SIZE) {
+                        index.add_chunk(std::move(root_files));
+                        root_files = PackedStrings{};
+                    }
                 }
             }
         } catch (const fs::filesystem_error &e) {
@@ -192,7 +197,7 @@ void scan_filesystem_streaming(const std::set<fs::path> &root_paths,
         }
     }
 
-    // Add root files as first chunk
+    // Add remaining root files
     if (!root_files.empty()) {
         index.add_chunk(std::move(root_files));
     }

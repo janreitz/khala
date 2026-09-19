@@ -306,6 +306,22 @@ target_compile_definitions(fuzzy_test PRIVATE
 
 add_test(NAME fuzzy_test COMMAND fuzzy_test)
 
+add_executable(indexer_test
+    src/indexer_test.cpp
+    src/indexer.cpp
+    src/streamingindex.cpp
+    src/ranker.cpp
+    src/fuzzy.cpp
+    src/logger.cpp
+    src/packed_strings.cpp
+    src/utility.cpp
+    ${PLATFORM_UTILITY_SOURCE}
+)
+target_compile_definitions(indexer_test PRIVATE
+    KHALA_INSTALL_DIR="${CMAKE_INSTALL_FULL_DATADIR}/khala")
+
+add_test(NAME indexer_test COMMAND indexer_test)
+
 install(TARGETS khala DESTINATION bin)
 install(DIRECTORY commands/
         DESTINATION ${CMAKE_INSTALL_DATADIR}/khala/commands)
