@@ -34,7 +34,9 @@ Khala creates a configuration file at `~/.config/khala/config.ini` and populates
 You can define custom commands by creating `*.ini` files in `~/.config/khala/commands/`. Each command file should follow this format:
 
 ```ini
-title=My Custom Action # The name shown in search results
+# Comments must be on their own line; everything after `=` is part of the value.
+# The name shown in search results
+title=My Custom Action
 description=Description of what this does
 # Custom commands are executed in the shell
 # You can access these environment variables when action_type is file or directory:

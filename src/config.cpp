@@ -476,13 +476,14 @@ ConfigLoadResult load_config(const fs::path &path)
     std::vector<std::string> warnings;
     cfg.config_path = path;
 
+    // On first run, write the defaults and continue: themes and custom
+    // commands still need to be loaded.
     if (!fs::exists(path)) {
         fs::create_directories(path.parent_path());
         cfg.save(path);
-        return {.config = cfg, .warnings = {}};
     }
 
-    auto map = parse_ini(path);
+    const auto map = parse_ini(path);
 
     // Window positioning and sizing
     cfg.width_ratio = get_double_or(map, "width_ratio", cfg.width_ratio);
