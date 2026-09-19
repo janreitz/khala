@@ -6,15 +6,18 @@
 #include "ranker.h"
 #include "streamingindex.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <set>
 #include <string>
 #include <thread>
 #include <unistd.h>
+#include <vector>
 
 namespace fs = std::filesystem;
 
@@ -64,13 +67,14 @@ std::set<std::string> create_files(const fs::path &dir, size_t count,
 
 // Verifies the invariant the ranker relies on and that nothing got lost.
 void expect_chunked_index(const fs::path &root,
-                          const std::set<std::string> &expected_files,
+                          const std::set<std::string> &expected_entries,
                           const std::string &context)
 {
     StreamingIndex index;
     indexer::scan_filesystem_streaming({root}, index);
 
     std::set<std::string> indexed;
+    size_t duplicates = 0;
     for (size_t c = 0; c < index.get_available_chunks(); ++c) {
         const auto chunk = index.get_chunk(c);
         expect(chunk->size() <= indexer::MAX_CHUNK_SIZE,
@@ -78,18 +82,26 @@ void expect_chunked_index(const fs::path &root,
                    std::to_string(chunk->size()) + " entries, limit is " +
                    std::to_string(indexer::MAX_CHUNK_SIZE));
         for (const auto entry : *chunk) {
-            indexed.emplace(entry);
+            if (!indexed.emplace(entry).second) {
+                ++duplicates;
+            }
         }
     }
 
     size_t missing = 0;
-    for (const auto &file : expected_files) {
-        if (!indexed.contains(file)) {
-            ++missing;
+    std::string first_missing;
+    for (const auto &entry : expected_entries) {
+        if (!indexed.contains(entry)) {
+            if (missing++ == 0) {
+                first_missing = entry;
+            }
         }
     }
     expect(missing == 0, context + ": " + std::to_string(missing) +
-                             " created file(s) missing from the index");
+                             " created entries missing from the index" +
+                             (missing ? " (e.g. " + first_missing + ")" : ""));
+    expect(duplicates == 0, context + ": " + std::to_string(duplicates) +
+                                " entries indexed more than once");
 }
 
 // Files directly in a root are collected while the roots are expanded, not by
@@ -108,14 +120,72 @@ void test_flat_root_is_chunked()
 void test_expanded_subdirectories_are_chunked()
 {
     const TempDir dir("shallow");
-    std::set<std::string> files;
+    std::set<std::string> entries;
     for (int d = 0; d < 3; ++d) {
-        const auto sub =
-            create_files(dir.path / ("sub" + std::to_string(d)),
-                         indexer::MAX_CHUNK_SIZE + 500, "sub" + std::to_string(d));
-        files.insert(sub.begin(), sub.end());
+        const auto sub_dir = dir.path / ("sub" + std::to_string(d));
+        const auto sub = create_files(sub_dir, indexer::MAX_CHUNK_SIZE + 500,
+                                      "sub" + std::to_string(d));
+        entries.insert(sub.begin(), sub.end());
+        entries.insert(fs::canonical(sub_dir).string());
     }
-    expect_chunked_index(dir.path, files, "expanded subdirectories");
+    expect_chunked_index(dir.path, entries, "expanded subdirectories");
+}
+
+// Directories reach the index along three paths: expanded breadth-first
+// before the workers start, handed to a worker as its subtree root, or found
+// by a worker. Directories on the first two paths used to be skipped, which
+// made e.g. ~/projects unsearchable. The fan-out exceeds the number of work
+// units (4 x hardware threads) so that all three paths are exercised.
+void test_all_directories_are_indexed_once()
+{
+    const TempDir dir("dirs");
+    const size_t top = 20;
+    const size_t fanout =
+        (4 * std::max(1U, std::thread::hardware_concurrency())) / top + 10;
+
+    std::set<std::string> entries;
+    for (size_t t = 0; t < top; ++t) {
+        const auto level1 = dir.path / ("top" + std::to_string(t));
+        for (size_t f = 0; f < fanout; ++f) {
+            const auto level2 = level1 / ("mid" + std::to_string(f));
+            const auto level3 = level2 / "leaf";
+            fs::create_directories(level3);
+            std::ofstream{level3 / "file.txt"};
+            entries.insert(fs::canonical(level2).string());
+            entries.insert(fs::canonical(level3).string());
+            entries.insert(fs::canonical(level3 / "file.txt").string());
+        }
+        entries.insert(fs::canonical(level1).string());
+    }
+    expect_chunked_index(dir.path, entries, "nested directories");
+}
+
+// rank() backs the `>` and `!` searches. The first item not matching used to
+// read front() of the still-empty heap. Negative scores are matches too.
+void test_rank_skips_non_matches()
+{
+    const std::vector<std::string> items = {"firefox", "terminal", "files",
+                                            "text editor"};
+    const auto score = [](const std::string &item) -> std::optional<float> {
+        if (item == "firefox") {
+            return std::nullopt; // first item doesn't match
+        }
+        if (item == "text editor") {
+            return -3.0F; // a match with a negative score
+        }
+        return item == "terminal" ? 5.0F : 1.0F;
+    };
+
+    const auto ranked = rank(items, score, items.size());
+    expect(ranked.size() == 3, "rank() returns every match, incl. negative");
+    expect(ranked.size() == 3 && ranked[0].index == 1 && ranked[1].index == 2 &&
+               ranked[2].index == 3,
+           "rank() orders matches by descending score");
+
+    expect(rank(items, score, 2).size() == 2, "rank() honours n");
+    expect(rank(items, score, 0).empty(), "rank() with n == 0 is empty");
+    expect(rank(std::vector<std::string>{"firefox"}, score, 3).empty(),
+           "rank() with no matches is empty");
 }
 
 // End to end: the ranker must finish and find a file that sits beyond the
@@ -164,6 +234,8 @@ int main()
 {
     test_flat_root_is_chunked();
     test_expanded_subdirectories_are_chunked();
+    test_all_directories_are_indexed_once();
+    test_rank_skips_non_matches();
     test_ranker_finds_file_in_large_root();
 
     std::printf("\n%d checks, %d failure(s)\n", checks, failures);

@@ -44,8 +44,14 @@ const std::map<std::string,
         {"fuzzy_score_2", fuzzy::fuzzy_score_2},
         {"fuzzy_score_3", fuzzy::fuzzy_score_3},
         {"fuzzy_score_4", fuzzy::fuzzy_score_4},
-        {"fuzzy_score_5", fuzzy::fuzzy_score_5},
-        {"fuzzy_score_5_simd", fuzzy::fuzzy_score_5_simd},
+        {"fuzzy_score_5",
+         [](std::string_view path, std::string_view query) {
+             return fuzzy::fuzzy_score_5(path, query).value_or(0.0F);
+         }},
+        {"fuzzy_score_5_simd",
+         [](std::string_view path, std::string_view query) {
+             return fuzzy::fuzzy_score_5_simd(path, query).value_or(0.0F);
+         }},
 };
 
 int main()
@@ -144,7 +150,8 @@ int main()
             std::vector<RankResult> sequential_results(paths.size());
             for (size_t i = 0; i < paths.size(); ++i) {
                 const auto score =
-                    fuzzy::fuzzy_score_5_simd(paths.at(i), test_query);
+                    fuzzy::fuzzy_score_5_simd(paths.at(i), test_query)
+                        .value_or(0.0F);
                 sequential_results[i] = RankResult{i, score};
             }
             auto seq_end = std::chrono::steady_clock::now();
@@ -160,7 +167,8 @@ int main()
             std::vector<RankResult> custom_results(paths.size());
             parallel::parallel_for(0, paths.size(), [&](size_t i) {
                 const auto score =
-                    fuzzy::fuzzy_score_5_simd(paths.at(i), test_query);
+                    fuzzy::fuzzy_score_5_simd(paths.at(i), test_query)
+                        .value_or(0.0F);
                 custom_results[i] = RankResult{i, score};
             });
             auto custom_end = std::chrono::steady_clock::now();
@@ -183,7 +191,8 @@ int main()
 #pragma omp parallel for schedule(static)
             for (int64_t i = 0; i < static_cast<int64_t>(paths.size()); ++i) {
                 const auto score = fuzzy::fuzzy_score_5_simd(
-                    paths.at(static_cast<size_t>(i)), test_query);
+                    paths.at(static_cast<size_t>(i)), test_query)
+                                     .value_or(0.0F);
                 omp_results[static_cast<size_t>(i)] =
                     RankResult{static_cast<size_t>(i), score};
             }
@@ -213,7 +222,8 @@ int main()
             std::transform(std::execution::par, indices.begin(), indices.end(),
                            exec_results.begin(), [&](size_t i) {
                                const auto score = fuzzy::fuzzy_score_5_simd(
-                                   paths.at(i), test_query);
+                                   paths.at(i), test_query)
+                                   .value_or(0.0F);
                                return RankResult{i, score};
                            });
             auto exec_end = std::chrono::steady_clock::now();

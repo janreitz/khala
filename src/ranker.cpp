@@ -195,11 +195,14 @@ void StreamingRanker::process_chunks()
                     const auto score = fuzzy::fuzzy_score_5_simd(
                         chunk->at(i), current_request_.query);
 
-                    if (score > 0.0F) {
+                    // Every match is kept; the score only orders them.
+                    // Filtering on the score would break the invariant that
+                    // extending the query can only shrink the match set.
+                    if (score) {
                         local_results.push_back(StreamingRankResult{
                             .chunk_idx = static_cast<uint16_t>(chunk_idx),
                             .local_idx = i,
-                            .score = score,
+                            .score = *score,
                         });
                     }
                 }

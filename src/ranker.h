@@ -6,6 +6,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <utility>
@@ -30,26 +31,33 @@ struct RankResult {
     }
 };
 
-// Sequential ranking using min-heap
+// Sequential top-n ranking using a min-heap. `scoring_function` returns
+// std::optional<float>: items without a score don't match and are skipped;
+// every item that does match competes on score, including negative scores.
 template <typename ContainerT, typename ScoreFn>
 std::vector<RankResult> rank(const ContainerT &data, ScoreFn scoring_function,
                              size_t n)
 {
     std::vector<RankResult> top_n;
+    if (n == 0) {
+        return top_n;
+    }
     top_n.reserve(n);
 
     // Manual heap instead of priority_queue to avoid creating a new vector for
-    // return.
+    // return. front() is the lowest score currently kept.
     constexpr auto MinHeapCompare = std::greater<>{};
     for (size_t i = 0; i < data.size(); ++i) {
-        const float s = scoring_function(data.at(i));
-        if (top_n.size() < n && 0.0F < s) {
-            top_n.push_back({i, s});
+        const std::optional<float> s = scoring_function(data.at(i));
+        if (!s) {
+            continue;
+        }
+        if (top_n.size() < n) {
+            top_n.push_back({i, *s});
             std::push_heap(top_n.begin(), top_n.end(), MinHeapCompare);
-            // front() -> "min-heap top" -> Min score
-        } else if (top_n.front().score < s) {
+        } else if (top_n.front().score < *s) {
             std::pop_heap(top_n.begin(), top_n.end(), MinHeapCompare);
-            top_n.back() = {i, s};
+            top_n.back() = {i, *s};
             std::push_heap(top_n.begin(), top_n.end(), MinHeapCompare);
         }
     }

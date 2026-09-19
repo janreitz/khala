@@ -5,6 +5,8 @@
 #include <cctype>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -12,6 +14,13 @@
 
 namespace fuzzy
 {
+
+namespace
+{
+// Internal marker for "no alignment from this start position". Real scores are
+// always finite, so this can never collide with a (possibly negative) score.
+constexpr float NO_MATCH = -std::numeric_limits<float>::infinity();
+} // namespace
 
 unsigned char to_lower(unsigned char c)
 {
@@ -424,7 +433,8 @@ float fuzzy_score_4(std::string_view path, std::string_view query_lower)
     return score;
 }
 
-float fuzzy_score_5(std::string_view path, std::string_view query_lower)
+std::optional<float> fuzzy_score_5(std::string_view path,
+                                   std::string_view query_lower)
 {
     const char *query_data = query_lower.data();
     const size_t query_len = query_lower.size();
@@ -436,7 +446,7 @@ float fuzzy_score_5(std::string_view path, std::string_view query_lower)
     const size_t path_len = path.size();
 
     if (path_len < query_len)
-        return 0.0F;
+        return std::nullopt;
 
     const auto filename_start =
         static_cast<size_t>(find_last_or(path, '/', -1)) + 1;
@@ -452,7 +462,7 @@ float fuzzy_score_5(std::string_view path, std::string_view query_lower)
 
         for (size_t i = start; i < path_len; ++i) {
             if (path_len - i < query_len - qi)
-                return -1000.0F; // impossible
+                return NO_MATCH; // impossible
 
             auto c = static_cast<unsigned char>(path_data[i]);
             c = to_lower(c);
@@ -497,7 +507,7 @@ float fuzzy_score_5(std::string_view path, std::string_view query_lower)
         }
 
         if (qi < query_len)
-            return -1000.0F;
+            return NO_MATCH;
 
         if (all_in_filename) {
             score += 10.0F;
@@ -520,7 +530,7 @@ float fuzzy_score_5(std::string_view path, std::string_view query_lower)
     // But limit to reasonable candidates to avoid O(n*m) blowup
     const auto first_char = static_cast<unsigned char>(query_data[0]);
 
-    float best_score = -1000.0F;
+    float best_score = NO_MATCH;
     int candidates_tried = 0;
     constexpr int MAX_CANDIDATES = 8; // Limit search breadth
 
@@ -547,10 +557,14 @@ float fuzzy_score_5(std::string_view path, std::string_view query_lower)
         }
     }
 
-    return best_score > -999.0F ? best_score : 0.0F;
+    if (best_score == NO_MATCH) {
+        return std::nullopt;
+    }
+    return best_score;
 }
 
-float fuzzy_score_5_simd(std::string_view path, std::string_view query_lower)
+std::optional<float> fuzzy_score_5_simd(std::string_view path,
+                                        std::string_view query_lower)
 {
     const char *query_data = query_lower.data();
     const size_t query_len = query_lower.size();
@@ -562,7 +576,7 @@ float fuzzy_score_5_simd(std::string_view path, std::string_view query_lower)
     const size_t path_len = path.size();
 
     if (path_len < query_len)
-        return 0.0F;
+        return std::nullopt;
 
     // Find filename start
     const auto filename_start =
@@ -584,7 +598,7 @@ float fuzzy_score_5_simd(std::string_view path, std::string_view query_lower)
             const auto path_idx = static_cast<size_t>(next_path_idx);
 
             if (path_len - path_idx < query_len - query_idx)
-                return -1000.0F; // impossible
+                return NO_MATCH; // impossible
 
             if (last_match + 1 == path_idx) {
                 score += 1.0F + static_cast<float>(++consecutive + 1);
@@ -626,7 +640,7 @@ float fuzzy_score_5_simd(std::string_view path, std::string_view query_lower)
         }
 
         if (query_idx < query_len)
-            return -1000.0F;
+            return NO_MATCH;
 
         if (all_in_filename) {
             score += 10.0F;
@@ -649,7 +663,7 @@ float fuzzy_score_5_simd(std::string_view path, std::string_view query_lower)
     // But limit to reasonable candidates to avoid O(n*m) blowup
     const char first_char = query_data[0];
 
-    float best_score = -1000.0F;
+    float best_score = NO_MATCH;
     int candidates_tried = 0;
     constexpr int MAX_CANDIDATES = 8; // Limit search breadth
     auto path_idx =
@@ -680,7 +694,10 @@ float fuzzy_score_5_simd(std::string_view path, std::string_view query_lower)
                                          static_cast<size_t>(path_idx + 1), -1);
     }
 
-    return best_score > -999.0F ? best_score : 0.0F;
+    if (best_score == NO_MATCH) {
+        return std::nullopt;
+    }
+    return best_score;
 }
 
 std::vector<size_t> fuzzy_match(std::string_view path, std::string_view query)
@@ -749,7 +766,7 @@ std::vector<size_t> fuzzy_match_optimal(std::string_view path,
 
         for (size_t i = start; i < path_len; ++i) {
             if (path_len - i < query_len - qi)
-                return {-1000.0F, {}};
+                return {NO_MATCH, {}};
 
             auto c = static_cast<unsigned char>(path_data[i]);
             c = to_lower(c);
@@ -796,7 +813,7 @@ std::vector<size_t> fuzzy_match_optimal(std::string_view path,
         }
 
         if (qi < query_len)
-            return {-1000.0F, {}};
+            return {NO_MATCH, {}};
 
         if (all_in_filename) {
             score += 10.0F;
@@ -815,7 +832,7 @@ std::vector<size_t> fuzzy_match_optimal(std::string_view path,
     };
 
     const auto first_char = static_cast<unsigned char>(query_data[0]);
-    float best_score = -1000.0F;
+    float best_score = NO_MATCH;
     std::vector<size_t> best_positions;
     int candidates_tried = 0;
     constexpr int MAX_CANDIDATES = 8;

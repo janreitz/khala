@@ -290,7 +290,7 @@ int main()
     const auto result_1 = benchmark([&] {
         for (const auto &q : queries) {
             for (const auto &p : paths) {
-                acc += fuzzy::fuzzy_score_5_simd(p, q);
+                acc += fuzzy::fuzzy_score_5_simd(p, q).value_or(0.0F);
             }
         }
     });
@@ -298,7 +298,7 @@ int main()
     const auto result_2 = benchmark([&] {
         for (const auto &q : queries) {
             for (const auto &p : paths) {
-                acc += fuzzy::fuzzy_score_5(p, q);
+                acc += fuzzy::fuzzy_score_5(p, q).value_or(0.0F);
             }
         }
     });
