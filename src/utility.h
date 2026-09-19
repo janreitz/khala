@@ -40,15 +40,15 @@ std::string read_file(const std::filesystem::path &path);
 int find_last_or(std::string_view str, char c, int _default);
 
 int count_leading_zeros(unsigned int x);
+// Undefined for x == 0.
+int count_trailing_zeros(unsigned int x);
 
-// This requires up to sizeof(__m128i) before str.data();
 int simd_find_last_or(std::string_view str, char c, int _default);
 
-// Returns index of first occurrence of c at or after start, or -1 if not found
-int simd_find_first_or(const char *data, size_t len, char c, size_t start,
-                       int _default);
-
-void simd_to_lower(const char *src, size_t len, char *out_buffer);
+// Returns index of the first occurrence of `lower_c` at or after `start`,
+// cases-insensitive, or `_default` if not found.
+int simd_find_first_or_ci(const char *data, size_t len, char lower_c,
+                          size_t start, int _default);
 
 // Returns positions of all matches (up to max_results)
 size_t find_all(const char *data, size_t len, char target, size_t *positions,

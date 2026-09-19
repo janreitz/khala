@@ -10,12 +10,6 @@ void PackedStrings::reserve(size_t string_count,
     indices_.reserve(string_count);
 }
 
-void PackedStrings::prefix(size_t count, char c)
-{
-    // Enter 16 characters padding for SIMD operations searching backwards
-    data_.insert(data_.begin(), count, c);
-}
-
 void PackedStrings::push(const std::string &str)
 {
     push(str.data(), str.size());

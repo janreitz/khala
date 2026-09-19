@@ -2,7 +2,6 @@
 #include "utility.h"
 
 #include <algorithm>
-#include <array>
 #include <cctype>
 #include <cstddef>
 #include <cstdint>
@@ -565,9 +564,6 @@ float fuzzy_score_5_simd(std::string_view path, std::string_view query_lower)
     if (path_len < query_len)
         return 0.0F;
 
-    std::array<char, MAX_PATH_LENGTH> path_data_lower;
-    simd_to_lower(path.data(), path_len, path_data_lower.data());
-
     // Find filename start
     const auto filename_start =
         static_cast<size_t>(simd_find_last_or(path, '/', -1)) + 1;
@@ -581,8 +577,8 @@ float fuzzy_score_5_simd(std::string_view path, std::string_view query_lower)
         bool is_filename_prefix = true;
         bool all_in_filename = true;
 
-        auto next_path_idx = simd_find_first_or(
-            path_data_lower.data(), path_len, query_data[query_idx], start, -1);
+        auto next_path_idx = simd_find_first_or_ci(
+            path_data, path_len, query_data[query_idx], start, -1);
 
         while (next_path_idx >= 0) {
             const auto path_idx = static_cast<size_t>(next_path_idx);
@@ -625,9 +621,8 @@ float fuzzy_score_5_simd(std::string_view path, std::string_view query_lower)
             last_match = path_idx;
             if (++query_idx == query_len)
                 break;
-            next_path_idx =
-                simd_find_first_or(path_data_lower.data(), path_len,
-                                   query_data[query_idx], path_idx + 1, -1);
+            next_path_idx = simd_find_first_or_ci(
+                path_data, path_len, query_data[query_idx], path_idx + 1, -1);
         }
 
         if (query_idx < query_len)
@@ -658,7 +653,7 @@ float fuzzy_score_5_simd(std::string_view path, std::string_view query_lower)
     int candidates_tried = 0;
     constexpr int MAX_CANDIDATES = 8; // Limit search breadth
     auto path_idx =
-        simd_find_first_or(path_data_lower.data(), path_len, first_char, 0, -1);
+        simd_find_first_or_ci(path_data, path_len, first_char, 0, -1);
 
     while (path_idx >= 0 && candidates_tried < MAX_CANDIDATES) {
         // Prioritize good starting positions
@@ -681,9 +676,8 @@ float fuzzy_score_5_simd(std::string_view path, std::string_view query_lower)
                 best_score = s;
             candidates_tried++;
         }
-        path_idx =
-            simd_find_first_or(path_data_lower.data(), path_len, first_char,
-                               static_cast<size_t>(path_idx + 1), -1);
+        path_idx = simd_find_first_or_ci(path_data, path_len, first_char,
+                                         static_cast<size_t>(path_idx + 1), -1);
     }
 
     return best_score > -999.0F ? best_score : 0.0F;

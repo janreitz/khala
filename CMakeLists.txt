@@ -291,6 +291,21 @@ if (NOT MSVC)
     target_compile_options(simd_benchmark PRIVATE -fno-omit-frame-pointer)
 endif()
 
+enable_testing()
+
+add_executable(fuzzy_test
+    src/fuzzy_test.cpp
+    src/fuzzy.cpp
+    src/logger.cpp
+    src/packed_strings.cpp
+    src/utility.cpp
+    ${PLATFORM_UTILITY_SOURCE}
+)
+target_compile_definitions(fuzzy_test PRIVATE
+    KHALA_INSTALL_DIR="${CMAKE_INSTALL_FULL_DATADIR}/khala")
+
+add_test(NAME fuzzy_test COMMAND fuzzy_test)
+
 install(TARGETS khala DESTINATION bin)
 install(DIRECTORY commands/
         DESTINATION ${CMAKE_INSTALL_DATADIR}/khala/commands)

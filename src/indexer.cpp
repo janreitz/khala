@@ -103,8 +103,6 @@ void scan_subtree_streaming(const fs::path &root,
 {
     PackedStrings current_chunk;
     current_chunk.reserve(CHUNK_SIZE, platform::MAX_PATH_LENGTH);
-    // Prefix for SIMD operations that scan backwards
-    current_chunk.prefix(16, 'F');
 
     try {
         for (auto it = fs::recursive_directory_iterator(
@@ -127,7 +125,6 @@ void scan_subtree_streaming(const fs::path &root,
                 if (current_chunk.size() >= CHUNK_SIZE) {
                     index.add_chunk(std::move(current_chunk));
                     current_chunk = PackedStrings{};
-                    current_chunk.prefix(16, 'F');
                 }
             }
         }
@@ -156,8 +153,6 @@ void scan_filesystem_streaming(const std::set<fs::path> &root_paths,
 
     PackedStrings root_files;
     root_files.reserve(min_work_units, platform::MAX_PATH_LENGTH);
-    // Prefix for SIMD operations that scan backwards
-    root_files.prefix(16, 'F');
 
     // Initialize with all root paths
     for (const auto &root_path : root_paths) {
