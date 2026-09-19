@@ -153,6 +153,13 @@ void scan_filesystem_streaming(const std::set<fs::path> &root_paths,
 
     PackedStrings root_files;
     root_files.reserve(min_work_units, platform::MAX_PATH_LENGTH);
+    const auto push_root_entry = [&](const fs::path &path) {
+        platform::push_path(root_files, path);
+        if (root_files.size() >= MAX_CHUNK_SIZE) {
+            index.add_chunk(std::move(root_files));
+            root_files = PackedStrings{};
+        }
+    };
 
     // Initialize with all root paths
     for (const auto &root_path : root_paths) {
@@ -181,14 +188,12 @@ void scan_filesystem_streaming(const std::set<fs::path> &root_paths,
                         ignore_dirs.contains(entry.path())) {
                         continue;
                     }
+                    // Index the directory itself here: the subtree workers
+                    // only emit entries *below* the directory they are given.
+                    push_root_entry(entry.path());
                     to_expand.push_back(entry.path());
                 } else if (entry.is_regular_file()) {
-                    platform::push_path(root_files, entry.path());
-
-                    if (root_files.size() >= MAX_CHUNK_SIZE) {
-                        index.add_chunk(std::move(root_files));
-                        root_files = PackedStrings{};
-                    }
+                    push_root_entry(entry.path());
                 }
             }
         } catch (const fs::filesystem_error &e) {
