@@ -1,6 +1,6 @@
 //! UI state. Ports `ui::State` and `ui::AppMode` from `src/ui.h`.
 
-use khala_core::actions::Item;
+use khala_core::actions::{Command, Item};
 use khala_core::ranker::ResultUpdate;
 use std::path::PathBuf;
 
@@ -56,6 +56,26 @@ pub struct State {
 }
 
 impl State {
+    /// Empty file search with the given history; `max_visible_items` starts
+    /// at 10 until the frontend reports the real viewport.
+    pub fn new(history: Vec<String>, background_mode_active: bool) -> Self {
+        Self {
+            input: String::new(),
+            cursor: 0,
+            mode: AppMode::FileSearch {
+                query: String::new(),
+            },
+            items: Vec::new(),
+            visible_offset: 0,
+            selected: 0,
+            max_visible_items: 10,
+            background_mode_active,
+            last_file_update: None,
+            history,
+            history_navigation: None,
+        }
+    }
+
     pub fn selected_item(&self) -> Option<&Item> {
         self.items.get(self.selected)
     }
@@ -63,11 +83,45 @@ impl State {
     /// Switches to error mode (if not already there) and adds `error` as an
     /// item. Ports `State::push_error`.
     pub fn push_error(&mut self, error: &str) {
-        let _ = error;
-        todo!()
+        if !self.has_errors() {
+            self.mode = AppMode::Error;
+            self.items.clear();
+        }
+        self.selected = usize::MAX;
+        self.items.push(Item {
+            title: format!("\u{26a0} {error}"),
+            description: String::new(),
+            path: None,
+            command: Command::Noop,
+            hotkey: None,
+        });
     }
 
     pub fn has_errors(&self) -> bool {
         matches!(self.mode, AppMode::Error)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn push_error_enters_error_mode_and_accumulates() {
+        let mut s = State::new(vec![], false);
+        s.items.push(Item {
+            title: "x".into(),
+            description: String::new(),
+            path: None,
+            command: Command::Noop,
+            hotkey: None,
+        });
+        s.push_error("one");
+        assert!(s.has_errors());
+        assert_eq!(s.items.len(), 1);
+        assert_eq!(s.items[0].title, "\u{26a0} one");
+        assert!(s.selected_item().is_none());
+        s.push_error("two");
+        assert_eq!(s.items.len(), 2);
     }
 }
