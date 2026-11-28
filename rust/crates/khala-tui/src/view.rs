@@ -627,11 +627,24 @@ mod tests {
                 .as_ref()
                 .is_some_and(|u| u.scan_complete && u.total_files >= 3)
         });
+        // Matching runs on the full path, so the temp dir prefix may add
+        // matches (e.g. on Windows); the two files rank first either way.
         type_text(&mut fx.app, "alph");
         settle(&mut fx.app, |s| {
             matches!(&s.mode, AppMode::FileSearch { query } if query == "alph")
-                && s.items.len() == 2
+                && s.last_file_update
+                    .as_ref()
+                    .is_some_and(|u| u.query == "alph" && u.scan_complete)
+                && s.items.len() >= 2
+                && s.items[..2].iter().all(|i| i.title.contains("alpha"))
         });
+        let total_matches = fx
+            .app
+            .state()
+            .last_file_update
+            .as_ref()
+            .unwrap()
+            .total_matches;
 
         let (rows, cursor) = screen(&fx.app, 80, 8, OPTS);
         assert_eq!(rows.len(), 8);
@@ -639,7 +652,7 @@ mod tests {
         assert_eq!(cursor, Some(Position::new(6, 7)));
         // status line: scan complete icon, matches/files
         assert!(
-            rows[6].contains('\u{2713}') && rows[6].contains("2/"),
+            rows[6].contains('\u{2713}') && rows[6].contains(&format!("{total_matches}/")),
             "{rows:?}"
         );
         // best match nearest the prompt, selected with a marker and a hint
@@ -673,7 +686,11 @@ mod tests {
         let mut fx = fixture(&["alpha.txt"], vec![]);
         settle(&mut fx.app, |s| s.last_file_update.is_some());
         type_text(&mut fx.app, "alpha");
-        settle(&mut fx.app, |s| s.items.len() == 1);
+        settle(&mut fx.app, |s| {
+            s.items
+                .first()
+                .is_some_and(|i| i.title.contains("alpha.txt"))
+        });
         let opts = ViewOptions {
             reverse: true,
             ctrl_digit_hints: false,

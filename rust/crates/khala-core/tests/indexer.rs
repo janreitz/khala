@@ -186,7 +186,8 @@ fn ignore_rules() {
         "a/b/real",
     ]
     .iter()
-    .map(|p| r.join(p))
+    // Components, not `join("a/b")`: that keeps the `/` on Windows
+    .map(|p| p.split('/').fold(r.to_path_buf(), |path, c| path.join(c)))
     .collect();
     assert_exact(&s, &want, "ignore rules");
 }
