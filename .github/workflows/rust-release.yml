@@ -57,7 +57,7 @@ jobs:
         workspaces: rust
 
     - name: Test
-      run: cargo test --workspace --release --target ${{ matrix.target }}
+      run: cargo test --workspace --no-fail-fast --release --target ${{ matrix.target }}
 
     - name: Build
       run: cargo build --release --locked --target ${{ matrix.target }} -p khala-egui -p khala-tui
