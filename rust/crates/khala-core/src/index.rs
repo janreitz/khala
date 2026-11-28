@@ -122,6 +122,31 @@ impl StreamingIndex {
             .unwrap_or_else(PoisonError::into_inner);
     }
 
+    /// Blocks until the index differs from what the caller last saw (chunk
+    /// count, generation or scan state, typically from an [`IndexSnapshot`])
+    /// or `interrupted` returns true. Unlike [`Self::wait_for_changes`] this
+    /// also sleeps once the scan is complete, and wakes when a reload
+    /// (`clear`) starts a new scan, so the ranker can always wait here.
+    /// Whoever makes `interrupted` true must call [`Self::wake_waiters`].
+    pub fn wait_for_change(
+        &self,
+        known_chunks: usize,
+        known_generation: u64,
+        known_scan_complete: bool,
+        interrupted: &dyn Fn() -> bool,
+    ) {
+        let guard = self.lock();
+        let _guard = self
+            .changed
+            .wait_while(guard, |inner| {
+                inner.chunks.len() == known_chunks
+                    && inner.generation == known_generation
+                    && inner.scan_complete == known_scan_complete
+                    && !interrupted()
+            })
+            .unwrap_or_else(PoisonError::into_inner);
+    }
+
     /// Wakes all waiters so they re-check their condition. Takes the lock
     /// before notifying, so a condition set before calling this can't be
     /// missed between a waiter's check and it going to sleep.
