@@ -92,7 +92,8 @@ Mapping notes:
 
 - Phase 0: 0.1–0.4 done (2026-11-28). 0.5 (match-quality eval) open: needs
   real queries, see below.
-- Phase 1: not started. Subagents start after the interfaces are reviewed.
+- Phase 1: running. 1A (index, indexer) merged: 26 tests; /usr scan 230 ms vs
+  C++ 370 ms (noisy, to be re-run serially). 1B, 1C, 1D in progress.
 
 ## Deliberate deviations from the C++
 
@@ -100,6 +101,10 @@ Collected from the module docs; each needs a Rust test of its own, since the
 goldens follow the C++.
 
 - Indexer is cancellable; quitting doesn't wait for the scan (`indexer.rs`).
+- Indexer never descends into directory symlinks (indexes the link itself).
+  The C++ follows them in its breadth-first phase, so with root `/` it
+  indexes `/usr/bin`, `/usr/lib` etc. twice via `/bin`, `/lib` (~85k
+  duplicates on Ubuntu). Test still to be added (Phase 2).
 - Windows: `\` counts as a path separator for the filename bonus
   (`fuzzy.rs`).
 - Config and theme files: trailing `\r` stripped (`config.rs`).
