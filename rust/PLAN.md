@@ -92,8 +92,29 @@ Mapping notes:
 
 - Phase 0: 0.1–0.4 done (2026-11-28). 0.5 (match-quality eval) open: needs
   real queries, see below.
-- Phase 1: running. 1A (index, indexer) merged: 26 tests; /usr scan 230 ms vs
-  C++ 370 ms (noisy, to be re-run serially). 1B, 1C, 1D in progress.
+- Phase 1: done (2026-11-28), all four tasks merged; 91 tests, clippy clean
+  on Linux and Windows (Windows code compiled and linted, not yet run).
+  Serial benchmarks on the dev machine (20 threads, warm cache):
+  - Indexer, `/usr` (591k entries): Rust 243 ms, C++ 392 ms (1.6x faster).
+  - Fuzzy scoring, ns/path on the golden corpus: Rust faster on every query
+    except the dense 1-character case (`a`: 71 vs 61, +17%; `ma`: 57 vs 55).
+    Typical: `readme` 68 vs 103, `srcutil` 54 vs 105, no match 21 vs 38.
+  - Scorer bake-off: memchr port shipped. nucleo-matcher disqualified: its
+    Unicode case folding changes the match set (1251 of 770k pairs differ,
+    all non-ASCII queries) and it's 4-10x slower.
+- Phase 2: next (ranker, app model).
+
+Follow-ups from Phase 1:
+- 1-character queries are ~17% slower than C++ (8 candidates scored per
+  path). Cheap fix if it matters: fewer candidates for 1-2 character
+  queries. Likely irrelevant with refinement and parallel ranking.
+- Dropped custom-action hotkeys (reserved, duplicate) are silent, as in the
+  C++ (it only logs). Decide whether to surface them as config warnings.
+- No logging facility yet; modules use `eprintln!` for root errors only.
+- `Exec` field codes in `.desktop` files: still the C++'s crude cut at ` %`.
+- Manual checks (Linux and Windows): clipboard survives quitting, launched
+  processes survive quitting, custom `editor`/`file_manager`, autostart,
+  Start Menu scanning, data dir lookup in the install layout.
 
 ## Deliberate deviations from the C++
 
