@@ -1655,6 +1655,7 @@ dependencies = [
  "khala-app",
  "khala-core",
  "raw-window-handle",
+ "tempfile",
  "x11rb",
 ]
 
