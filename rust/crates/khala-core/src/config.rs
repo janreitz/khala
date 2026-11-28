@@ -208,15 +208,7 @@ impl Default for Config {
     }
 }
 
-/// The home directory, as the C++ `platform::get_home_dir` sees it.
-// TODO: switch to `crate::platform::home_dir` once that lands; kept local so
-// this module doesn't depend on another module's stub.
-fn home_dir() -> Option<PathBuf> {
-    let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
-    std::env::var_os(var)
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-}
+use crate::platform::home_dir;
 
 /// `fs::canonical`, without the `\\?\` prefix Windows' `canonicalize` adds.
 fn canonical(path: &Path) -> std::io::Result<PathBuf> {
