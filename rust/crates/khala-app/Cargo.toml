@@ -1,0 +1,15 @@
+[package]
+name = "khala-app"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+khala-core = { version = "0.1.0", path = "../khala-core" }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

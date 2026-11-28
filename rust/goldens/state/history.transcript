@@ -1,0 +1,143 @@
+step=Key:Up
+events=InputChanged
+input=third
+cursor=5
+mode=FileSearch:
+selected=0
+visible_offset=0
+items=30
+first_item=📄 /nonexistent/khala-golden/file_00.txt
+history_index=2
+
+step=Key:Up
+events=InputChanged
+input=second
+cursor=6
+mode=FileSearch:
+selected=0
+visible_offset=0
+items=30
+first_item=📄 /nonexistent/khala-golden/file_00.txt
+history_index=1
+
+step=Key:Up
+events=InputChanged
+input=first
+cursor=5
+mode=FileSearch:
+selected=0
+visible_offset=0
+items=30
+first_item=📄 /nonexistent/khala-golden/file_00.txt
+history_index=0
+
+step=Key:Up
+events=
+input=first
+cursor=5
+mode=FileSearch:
+selected=0
+visible_offset=0
+items=30
+first_item=📄 /nonexistent/khala-golden/file_00.txt
+history_index=0
+
+step=Key:Down
+events=InputChanged
+input=second
+cursor=6
+mode=FileSearch:
+selected=0
+visible_offset=0
+items=30
+first_item=📄 /nonexistent/khala-golden/file_00.txt
+history_index=1
+
+step=Key:Down
+events=InputChanged
+input=third
+cursor=5
+mode=FileSearch:
+selected=0
+visible_offset=0
+items=30
+first_item=📄 /nonexistent/khala-golden/file_00.txt
+history_index=2
+
+step=Key:Down
+events=InputChanged
+input=
+cursor=0
+mode=FileSearch:
+selected=0
+visible_offset=0
+items=30
+first_item=📄 /nonexistent/khala-golden/file_00.txt
+history_index=none
+
+step=Key:Down
+events=SelectionChanged
+input=
+cursor=0
+mode=FileSearch:
+selected=1
+visible_offset=0
+items=30
+first_item=📄 /nonexistent/khala-golden/file_00.txt
+history_index=none
+
+step=Text:x
+events=InputChanged
+input=x
+cursor=1
+mode=FileSearch:
+selected=1
+visible_offset=0
+items=30
+first_item=📄 /nonexistent/khala-golden/file_00.txt
+history_index=none
+
+step=Key:Up
+events=SelectionChanged
+input=x
+cursor=1
+mode=FileSearch:
+selected=0
+visible_offset=0
+items=30
+first_item=📄 /nonexistent/khala-golden/file_00.txt
+history_index=none
+
+step=Key:Down
+events=SelectionChanged
+input=x
+cursor=1
+mode=FileSearch:
+selected=1
+visible_offset=0
+items=30
+first_item=📄 /nonexistent/khala-golden/file_00.txt
+history_index=none
+
+step=Key:BackSpace
+events=InputChanged
+input=
+cursor=0
+mode=FileSearch:
+selected=1
+visible_offset=0
+items=30
+first_item=📄 /nonexistent/khala-golden/file_00.txt
+history_index=none
+
+step=Key:Up
+events=SelectionChanged
+input=
+cursor=0
+mode=FileSearch:
+selected=0
+visible_offset=0
+items=30
+first_item=📄 /nonexistent/khala-golden/file_00.txt
+history_index=none
+

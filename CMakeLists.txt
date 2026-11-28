@@ -337,6 +337,41 @@ target_compile_definitions(ranker_test PRIVATE
 
 add_test(NAME ranker_test COMMAND ranker_test)
 
+# Golden data for the Rust port (rust/goldens), see rust/tools/golden_gen.cpp.
+# Built on demand only: cmake --build build --target golden_gen
+add_executable(golden_gen EXCLUDE_FROM_ALL
+    rust/tools/golden_gen.cpp
+    src/actions.cpp
+    src/config.cpp
+    src/fuzzy.cpp
+    src/logger.cpp
+    src/packed_strings.cpp
+    src/ui.cpp
+    src/utility.cpp
+    ${PLATFORM_UTILITY_SOURCE}
+)
+target_include_directories(golden_gen PRIVATE src)
+# The repo's themes/ and commands/ act as the installed data dir
+target_compile_definitions(golden_gen PRIVATE
+    KHALA_INSTALL_DIR="${CMAKE_SOURCE_DIR}")
+
+# C++ half of the Phase 4 parity benchmark, see rust/tools/parity_bench.cpp.
+# Built on demand only: cmake --build build --target parity_bench
+add_executable(parity_bench EXCLUDE_FROM_ALL
+    rust/tools/parity_bench.cpp
+    src/fuzzy.cpp
+    src/indexer.cpp
+    src/logger.cpp
+    src/packed_strings.cpp
+    src/ranker.cpp
+    src/streamingindex.cpp
+    src/utility.cpp
+    ${PLATFORM_UTILITY_SOURCE}
+)
+target_include_directories(parity_bench PRIVATE src)
+target_compile_definitions(parity_bench PRIVATE
+    KHALA_INSTALL_DIR="${CMAKE_INSTALL_FULL_DATADIR}/khala")
+
 install(TARGETS khala DESTINATION bin)
 install(DIRECTORY commands/
         DESTINATION ${CMAKE_INSTALL_DATADIR}/khala/commands)

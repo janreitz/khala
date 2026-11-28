@@ -1,0 +1,8 @@
+# The '>' and '!' mode switches happen in the launcher, not here: the
+# harness only shows the input edits and the events.
+Text:>abc
+Key:Home
+Key:Delete
+Text:!fire
+Key:Ctrl+A
+Key:Alt+X

@@ -1,0 +1,18 @@
+[package]
+name = "khala-tui"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+khala-app = { version = "0.1.0", path = "../khala-app" }
+khala-core = { version = "0.1.0", path = "../khala-core" }
+# crossterm is used through ratatui's re-export so the versions can't diverge
+ratatui = "0.30"
+unicode-width = "0.2"
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

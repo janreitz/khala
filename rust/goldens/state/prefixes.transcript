@@ -1,0 +1,66 @@
+step=Text:>abc
+events=InputChanged,InputChanged,InputChanged,InputChanged
+input=>abc
+cursor=4
+mode=FileSearch:
+selected=0
+visible_offset=0
+items=30
+first_item=📄 /nonexistent/khala-golden/file_00.txt
+history_index=none
+
+step=Key:Home
+events=CursorPositionChanged
+input=>abc
+cursor=0
+mode=FileSearch:
+selected=0
+visible_offset=0
+items=30
+first_item=📄 /nonexistent/khala-golden/file_00.txt
+history_index=none
+
+step=Key:Delete
+events=InputChanged
+input=abc
+cursor=0
+mode=FileSearch:
+selected=0
+visible_offset=0
+items=30
+first_item=📄 /nonexistent/khala-golden/file_00.txt
+history_index=none
+
+step=Text:!fire
+events=InputChanged,InputChanged,InputChanged,InputChanged,InputChanged
+input=!fireabc
+cursor=5
+mode=FileSearch:
+selected=0
+visible_offset=0
+items=30
+first_item=📄 /nonexistent/khala-golden/file_00.txt
+history_index=none
+
+step=Key:Ctrl+A
+events=
+input=!fireabc
+cursor=5
+mode=FileSearch:
+selected=0
+visible_offset=0
+items=30
+first_item=📄 /nonexistent/khala-golden/file_00.txt
+history_index=none
+
+step=Key:Alt+X
+events=
+input=!fireabc
+cursor=5
+mode=FileSearch:
+selected=0
+visible_offset=0
+items=30
+first_item=📄 /nonexistent/khala-golden/file_00.txt
+history_index=none
+

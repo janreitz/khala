@@ -1,0 +1,33 @@
+step=Key:Escape
+events=VisibilityToggleRequested
+input=
+cursor=0
+mode=FileSearch:
+selected=0
+visible_offset=0
+items=30
+first_item=📄 /nonexistent/khala-golden/file_00.txt
+history_index=none
+
+step=Hotkey
+events=VisibilityToggleRequested
+input=
+cursor=0
+mode=FileSearch:
+selected=0
+visible_offset=0
+items=30
+first_item=📄 /nonexistent/khala-golden/file_00.txt
+history_index=none
+
+step=Key:Ctrl+Q
+events=ExitRequested
+input=
+cursor=0
+mode=FileSearch:
+selected=0
+visible_offset=0
+items=30
+first_item=📄 /nonexistent/khala-golden/file_00.txt
+history_index=none
+

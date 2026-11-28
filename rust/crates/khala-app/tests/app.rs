@@ -1,0 +1,529 @@
+//! App-level tests. They use temp dirs for history and index roots, and
+//! never touch the user's config, history or desktop.
+
+use khala_app::{App, AppMode, AppOptions, FrontendRequest, Input, MouseButton};
+use khala_core::actions::Command;
+use khala_core::apps::ApplicationInfo;
+use khala_core::config::Config;
+use khala_core::keys::{Key, KeyCombo, Modifiers};
+use khala_core::platform::path_bytes;
+use khala_core::ranker::{FileResult, Notify, ResultUpdate};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, Instant};
+
+fn key(k: Key) -> Input {
+    Input::Key(KeyCombo::new(k, Modifiers::NONE))
+}
+
+fn type_text(app: &mut App, text: &str) {
+    for c in text.chars() {
+        app.handle(Input::Text(c.to_string()));
+    }
+}
+
+fn app_info(name: &str, description: &str, exec: &str) -> ApplicationInfo {
+    ApplicationInfo {
+        name: name.into(),
+        description: description.into(),
+        exec_command: exec.into(),
+        app_info_path: PathBuf::new(),
+    }
+}
+
+struct Fixture {
+    app: App,
+    wakeups: mpsc::Receiver<()>,
+    dir: tempfile::TempDir,
+}
+
+impl Fixture {
+    #[cfg(unix)]
+    fn history_path(&self) -> PathBuf {
+        self.dir.path().join("history.txt")
+    }
+
+    fn root(&self) -> PathBuf {
+        self.dir.path().join("root")
+    }
+
+    /// Calls `poll_results` on every wakeup until `done` holds
+    fn wait_until(&mut self, done: impl Fn(&App) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !done(&self.app) {
+            assert!(Instant::now() < deadline, "timed out");
+            if self.wakeups.recv_timeout(Duration::from_millis(50)).is_ok() {
+                self.app.poll_results();
+            }
+        }
+    }
+
+    /// Makes `path` the only file search result for `query` (lowercased)
+    fn inject_result(&mut self, path: &std::path::Path, query: &str) {
+        // The real ranker may overwrite the slot with its own (empty) update
+        // for the same query, so write again until ours is the one taken.
+        for _ in 0..100 {
+            self.app.results_slot().write(ResultUpdate {
+                results: vec![FileResult {
+                    path: path_bytes(path).to_vec(),
+                    score: 1.0,
+                }],
+                query: query.into(),
+                total_matches: 1,
+                ..Default::default()
+            });
+            if self.app.poll_results() && self.app.state().items.len() == 1 {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("could not inject a result");
+    }
+}
+
+fn fixture(
+    background: bool,
+    quit_on_action: bool,
+    files: &[&str],
+    apps: Vec<ApplicationInfo>,
+) -> Fixture {
+    fixture_with(background, quit_on_action, files, apps, |_| {})
+}
+
+/// `files` are created below the index root of the fixture
+fn fixture_with(
+    background: bool,
+    quit_on_action: bool,
+    files: &[&str],
+    apps: Vec<ApplicationInfo>,
+    tweak: impl FnOnce(&mut Config),
+) -> Fixture {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("root");
+    std::fs::create_dir_all(&root).unwrap();
+    for f in files {
+        let p = root.join(f);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, "x").unwrap();
+    }
+    let mut config = Config {
+        index_roots: [root].into(),
+        quit_on_action,
+        ..Config::default()
+    };
+    tweak(&mut config);
+    let (tx, rx) = mpsc::channel();
+    let tx = Mutex::new(tx);
+    let notify: Notify = Arc::new(move || {
+        let _ = tx.lock().unwrap().send(());
+    });
+    let app = App::new(
+        config,
+        AppOptions {
+            background_mode_active: background,
+            history_path: Some(dir.path().join("history.txt")),
+            desktop_apps: Some(apps),
+            startup_errors: vec![],
+        },
+        notify,
+    );
+    Fixture {
+        app,
+        wakeups: rx,
+        dir,
+    }
+}
+
+#[test]
+fn command_search_ranks_global_actions() {
+    let mut f = fixture(false, true, &[], vec![]);
+    type_text(&mut f.app, ">uuid");
+    let state = f.app.state();
+    assert_eq!(
+        state.mode,
+        AppMode::CommandSearch {
+            query: "uuid".into()
+        }
+    );
+    assert_eq!(state.items[0].title, "Copy UUID");
+    assert_eq!(f.app.highlight_query(), Some(b"uuid".to_vec()));
+    // Without a query everything is listed
+    for _ in 0..4 {
+        f.app.handle(key(Key::Backspace));
+    }
+    assert!(f.app.state().items.len() >= 4);
+    // Removing the prefix goes back to file search
+    f.app.handle(key(Key::Backspace));
+    assert_eq!(
+        f.app.state().mode,
+        AppMode::FileSearch {
+            query: String::new()
+        }
+    );
+    assert!(f.app.state().items.is_empty());
+    f.app.shutdown();
+}
+
+#[test]
+fn app_search_lists_matching_apps() {
+    let apps = vec![
+        app_info("Firefox", "Web Browser", "firefox %u"),
+        app_info("Terminal", "Shell", "xterm"),
+    ];
+    let mut f = fixture(false, true, &[], apps);
+    type_text(&mut f.app, "!FIRE");
+    let state = f.app.state();
+    assert_eq!(
+        state.mode,
+        AppMode::AppSearch {
+            query: "FIRE".into()
+        }
+    );
+    assert_eq!(state.items.len(), 1);
+    assert_eq!(state.items[0].title, "Firefox");
+    match &state.items[0].command {
+        Command::Custom(c) => {
+            assert_eq!(c.shell_cmd, "firefox %u");
+            assert_eq!(c.shell, Config::default().default_shell);
+            assert!(c.path.is_none());
+        }
+        other => panic!("{other:?}"),
+    }
+    // Empty app query lists everything
+    for _ in 0..4 {
+        f.app.handle(key(Key::Backspace));
+    }
+    assert_eq!(f.app.state().items.len(), 2);
+    f.app.shutdown();
+}
+
+#[cfg(unix)]
+#[test]
+fn failing_command_enters_error_mode_until_next_key() {
+    let apps = vec![app_info("Broken", "", "true")];
+    let mut f = fixture_with(false, true, &[], apps, |c| {
+        c.default_shell = "/nonexistent/khala-shell".into();
+    });
+    type_text(&mut f.app, "!bro");
+    assert_eq!(f.app.state().items.len(), 1);
+    let requests = f.app.handle(key(Key::Enter));
+    assert!(requests.is_empty(), "{requests:?}");
+    assert!(f.app.state().has_errors());
+    assert!(f.app.state().items[0].title.starts_with('\u{26a0}'));
+    assert!(f.app.state().selected_item().is_none());
+    // Any key dismisses the errors and keeps the input
+    f.app.handle(key(Key::Down));
+    assert!(!f.app.state().has_errors());
+    assert_eq!(f.app.state().input, "!bro");
+    // The mode is derived from the prefix again
+    assert!(matches!(f.app.state().mode, AppMode::AppSearch { .. }));
+    assert_eq!(f.app.state().items[0].title, "Broken");
+    f.app.shutdown();
+}
+
+#[test]
+fn startup_errors_enter_error_mode() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = Config {
+        index_roots: [dir.path().join("none")].into(),
+        ..Config::default()
+    };
+    let app = App::new(
+        cfg,
+        AppOptions {
+            history_path: Some(dir.path().join("h.txt")),
+            desktop_apps: Some(vec![]),
+            startup_errors: vec!["bad config".into()],
+            ..Default::default()
+        },
+        Arc::new(|| {}),
+    );
+    assert!(app.state().has_errors());
+    assert_eq!(app.state().items[0].title, "\u{26a0} bad config");
+    // Dismissing them into file search doesn't leave the error items behind
+    let mut app = app;
+    app.handle(key(Key::Down));
+    assert!(matches!(app.state().mode, AppMode::FileSearch { .. }));
+    assert!(app.state().items.is_empty());
+    app.shutdown();
+}
+
+/// Runs the Open action on a result file with `editor = true`, which exits 0
+/// without doing anything
+#[cfg(unix)]
+fn run_action_on_result(background: bool, quit_on_action: bool) -> (Fixture, Vec<FrontendRequest>) {
+    let mut f = fixture_with(background, quit_on_action, &[], vec![], |c| {
+        c.editor = "true".into();
+    });
+    let file = f.dir.path().join("target.txt");
+    std::fs::write(&file, "x").unwrap();
+    type_text(&mut f.app, "Target");
+    f.inject_result(&file, "target");
+    let requests = f.app.handle(key(Key::Enter));
+    (f, requests)
+}
+
+#[cfg(unix)]
+#[test]
+fn action_pushes_history_and_saves_it_on_shutdown() {
+    let (f, requests) = run_action_on_result(false, false);
+    assert!(requests.is_empty());
+    assert_eq!(f.app.state().history, ["Target"]);
+    let history = f.history_path();
+    f.app.shutdown();
+    assert_eq!(std::fs::read_to_string(history).unwrap(), "Target\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn quit_on_action_quits_or_hides() {
+    let (f, requests) = run_action_on_result(false, true);
+    assert_eq!(requests, [FrontendRequest::Quit]);
+    f.app.shutdown();
+    let (f, requests) = run_action_on_result(true, true);
+    assert_eq!(requests, [FrontendRequest::Hide]);
+    f.app.shutdown();
+}
+
+#[test]
+fn context_menu_restores_cached_results() {
+    let mut f = fixture(false, false, &[], vec![]);
+    let file = f.dir.path().join("target.txt");
+    std::fs::write(&file, "x").unwrap();
+    type_text(&mut f.app, "target");
+    f.inject_result(&file, "target");
+    f.app.handle(key(Key::Tab));
+    assert!(matches!(f.app.state().mode, AppMode::ContextMenu { .. }));
+    assert_eq!(f.app.state().items[0].title, "Open File");
+    assert_eq!(f.app.highlight_query(), None);
+    f.app.handle(key(Key::Down));
+    f.app.handle(key(Key::Left));
+    assert_eq!(f.app.state().items.len(), 1);
+    assert!(f.app.state().items[0].title.ends_with("target.txt"));
+    assert_eq!(f.app.state().selected, 0);
+    f.app.shutdown();
+}
+
+#[test]
+fn escape_quits_or_toggles() {
+    let mut f = fixture(false, true, &[], vec![]);
+    assert_eq!(f.app.handle(key(Key::Escape)), [FrontendRequest::Quit]);
+    // Without background mode the global hotkey does nothing
+    assert!(f.app.handle(Input::GlobalHotkey).is_empty());
+    assert_eq!(
+        f.app
+            .handle(Input::Key(KeyCombo::new(Key::Letter('q'), Modifiers::CTRL))),
+        [FrontendRequest::Quit]
+    );
+    f.app.shutdown();
+    let mut f = fixture(true, true, &[], vec![]);
+    assert_eq!(
+        f.app.handle(key(Key::Escape)),
+        [FrontendRequest::ToggleVisibility]
+    );
+    assert_eq!(
+        f.app.handle(Input::GlobalHotkey),
+        [FrontendRequest::ToggleVisibility]
+    );
+    f.app.shutdown();
+}
+
+#[test]
+fn on_hidden_resets_state() {
+    let mut f = fixture(true, true, &[], vec![]);
+    type_text(&mut f.app, ">uuid");
+    f.app.handle(key(Key::Down));
+    f.app.on_hidden();
+    let s = f.app.state();
+    assert_eq!(s.input, "");
+    assert_eq!(s.cursor, 0);
+    assert_eq!(s.selected, 0);
+    assert_eq!(s.visible_offset, 0);
+    assert_eq!(
+        s.mode,
+        AppMode::FileSearch {
+            query: String::new()
+        }
+    );
+    assert!(s.history_navigation.is_none());
+    assert!(s.items.is_empty());
+    assert_eq!(f.app.file_query(), "");
+    f.app.shutdown();
+}
+
+#[test]
+fn poll_results_ignores_stale_updates() {
+    let mut f = fixture(false, true, &[], vec![]);
+    type_text(&mut f.app, "Abc");
+    assert_eq!(f.app.file_query(), "abc");
+    // Let the ranker finish with whatever it computes, then drop it
+    std::thread::sleep(Duration::from_millis(100));
+    f.app.poll_results();
+    let file = f.dir.path().join("hit.txt");
+    std::fs::write(&file, "x").unwrap();
+    let update = |query: &str| ResultUpdate {
+        results: vec![FileResult {
+            path: path_bytes(&file).to_vec(),
+            score: 1.0,
+        }],
+        query: query.into(),
+        total_matches: 1,
+        ..Default::default()
+    };
+    f.app.results_slot().write(update("ab"));
+    assert!(!f.app.poll_results());
+    assert!(f.app.state().items.is_empty());
+    f.app.results_slot().write(update("abc"));
+    assert!(f.app.poll_results());
+    assert_eq!(f.app.state().items.len(), 1);
+    assert!(f.app.state().items[0].title.ends_with("hit.txt"));
+    assert_eq!(
+        f.app.state().last_file_update.as_ref().unwrap().query,
+        "abc"
+    );
+    f.app.shutdown();
+}
+
+#[test]
+fn updates_outside_file_search_are_dropped() {
+    let mut f = fixture(false, true, &[], vec![]);
+    // The file query stays "" while in command search
+    type_text(&mut f.app, ">x");
+    std::thread::sleep(Duration::from_millis(50));
+    f.app.poll_results();
+    let file = f.dir.path().join("hit.txt");
+    std::fs::write(&file, "x").unwrap();
+    f.app.results_slot().write(ResultUpdate {
+        results: vec![FileResult {
+            path: path_bytes(&file).to_vec(),
+            score: 1.0,
+        }],
+        query: String::new(),
+        ..Default::default()
+    });
+    assert!(!f.app.poll_results());
+    assert!(f.app.state().items.iter().all(|i| i.path.is_none()));
+    f.app.shutdown();
+}
+
+#[test]
+fn hover_and_click_items() {
+    let mut f = fixture(false, false, &[], vec![]);
+    type_text(&mut f.app, ">");
+    assert!(f.app.state().items.len() >= 4);
+    f.app.handle(Input::HoverItem(2));
+    assert_eq!(f.app.state().selected, 2);
+    // Out of range hover is ignored
+    f.app.handle(Input::HoverItem(99));
+    assert_eq!(f.app.state().selected, 2);
+    // Secondary click outside file search selects but opens no menu
+    f.app.handle(Input::ClickItem {
+        index: 1,
+        button: MouseButton::Secondary,
+    });
+    assert_eq!(f.app.state().selected, 1);
+    assert!(matches!(f.app.state().mode, AppMode::CommandSearch { .. }));
+    f.app.shutdown();
+}
+
+#[test]
+fn viewport_sets_max_visible_items_and_scrolls_selection_into_view() {
+    let apps: Vec<_> = (0..30)
+        .map(|i| app_info(&format!("App{i:02}"), "", "true"))
+        .collect();
+    let mut f = fixture(false, true, &[], apps);
+    f.app.handle(Input::Viewport {
+        max_visible_items: 7,
+    });
+    assert_eq!(f.app.state().max_visible_items, 7);
+    type_text(&mut f.app, "!app");
+    for _ in 0..10 {
+        f.app.handle(key(Key::Down));
+    }
+    assert_eq!(f.app.state().selected, 10);
+    assert_eq!(f.app.state().visible_offset, 4);
+    f.app.shutdown();
+}
+
+#[test]
+fn shutdown_does_not_wait_for_scan() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = Config {
+        index_roots: [PathBuf::from(if cfg!(windows) { "C:\\" } else { "/usr" })].into(),
+        ..Config::default()
+    };
+    let app = App::new(
+        config,
+        AppOptions {
+            history_path: Some(dir.path().join("h.txt")),
+            desktop_apps: Some(vec![]),
+            ..Default::default()
+        },
+        Arc::new(|| {}),
+    );
+    let start = Instant::now();
+    app.shutdown();
+    assert!(start.elapsed() < Duration::from_secs(2));
+    assert!(dir.path().join("h.txt").exists());
+}
+
+#[test]
+fn file_search_end_to_end() {
+    let mut f = fixture(
+        false,
+        true,
+        &["alpha/readme.md", "alpha/other.txt", "beta/notes.txt"],
+        vec![],
+    );
+    type_text(&mut f.app, "readme");
+    f.wait_until(|app| !app.state().items.is_empty());
+    let items = &f.app.state().items;
+    assert_eq!(items.len(), 1);
+    assert!(items[0].title.starts_with("\u{1f4c4} "));
+    assert!(items[0].title.ends_with("alpha/readme.md"));
+    assert!(items[0].description.starts_with('-'));
+
+    // Context menu and back
+    f.app.handle(key(Key::Tab));
+    assert!(matches!(f.app.state().mode, AppMode::ContextMenu { .. }));
+    assert_eq!(f.app.state().items[0].title, "Open File");
+    f.app.handle(key(Key::Left));
+    assert_eq!(f.app.state().items.len(), 1);
+    assert!(f.app.state().items[0].title.ends_with("readme.md"));
+
+    // A new query replaces the results
+    for _ in 0..6 {
+        f.app.handle(key(Key::Backspace));
+    }
+    type_text(&mut f.app, "notes");
+    f.wait_until(|app| {
+        app.state()
+            .items
+            .first()
+            .is_some_and(|i| i.title.ends_with("notes.txt"))
+    });
+    f.app.shutdown();
+}
+
+#[test]
+fn reload_index_picks_up_new_files() {
+    let mut f = fixture(false, false, &["one.txt"], vec![]);
+    type_text(&mut f.app, "qqzx");
+    f.wait_until(|app| app.state().last_file_update.is_some());
+    assert!(f.app.state().items.is_empty());
+    std::fs::write(f.root().join("qqzx.txt"), "x").unwrap();
+    // `>reload` + Return, then back to the file query
+    f.app.on_hidden();
+    type_text(&mut f.app, ">reload");
+    assert_eq!(f.app.state().items[0].title, "Reload Index");
+    assert!(f.app.handle(key(Key::Enter)).is_empty());
+    f.app.on_hidden();
+    type_text(&mut f.app, "qqzx");
+    f.wait_until(|app| {
+        app.state()
+            .items
+            .first()
+            .is_some_and(|i| i.title.ends_with("qqzx.txt"))
+    });
+    f.app.shutdown();
+}
