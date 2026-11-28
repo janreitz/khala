@@ -55,7 +55,8 @@ fn main() {
         let t = Instant::now();
         ranker.update_request(q.clone(), 40);
         let update = loop {
-            rx.recv_timeout(Duration::from_secs(30)).expect("ranker timed out");
+            rx.recv_timeout(Duration::from_secs(30))
+                .expect("ranker timed out");
             if let Some(u) = slot.take()
                 && u.query == q
                 && u.scan_complete

@@ -468,7 +468,6 @@ fn shutdown_does_not_wait_for_scan() {
 }
 
 #[test]
-#[ignore = "needs StreamingRanker (Phase 2A)"]
 fn file_search_end_to_end() {
     let mut f = fixture(
         false,
@@ -507,7 +506,6 @@ fn file_search_end_to_end() {
 }
 
 #[test]
-#[ignore = "needs StreamingRanker (Phase 2A)"]
 fn reload_index_picks_up_new_files() {
     let mut f = fixture(false, false, &["one.txt"], vec![]);
     type_text(&mut f.app, "qqzx");

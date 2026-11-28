@@ -107,7 +107,18 @@ Mapping notes:
   stress, prompt drop), 50 release + 10 debug repeat runs clean. Typing
   latency on a /usr index (591k paths), request to complete update: first
   keystroke 5.7 ms, extending 1-9 ms, backspacing < 0.1 ms (cached).
-  2B (app model) in progress.
+  2B (app model) merged: all 7 C++ input-handling transcripts match field by
+  field; 31 unit/app tests including end-to-end file search and index
+  reload with the real ranker (30 repeat runs clean).
+- Phase 3: next (egui and ratatui frontends).
+
+Notes for Phase 3 from 2B:
+- After hiding the window for any reason, the frontend calls
+  `App::on_hidden()`; Escape in background mode and the global hotkey come
+  back as `FrontendRequest::ToggleVisibility`.
+- The frontend loads the config and passes its warnings in
+  `AppOptions::startup_errors`; `max_visible_items` starts at 10 until the
+  first `Input::Viewport`.
 
 Follow-ups from Phase 1:
 - 1-character queries are ~17% slower than C++ (8 candidates scored per
@@ -136,6 +147,10 @@ goldens follow the C++.
 - Config and theme files: trailing `\r` stripped (`config.rs`).
 - Ranker always sleeps on the index (`wait_for_change`), so a reload after a
   complete scan is noticed without a new request (`ranker.rs`).
+- App model clears stale items when switching modes (e.g. leaving the
+  context menu without cached results no longer leaves "Remove File"
+  under the cursor), resumes the ranker on hide, and stops instead of
+  waiting for the scan on index reload (`khala-app`).
 - Cursor moves by characters, any printable text accepted (`update.rs`).
 - Frontends hit-test; the app model gets item indices (`khala-app`).
 - Stale ranker updates are ignored (`ranker.rs`, `khala-app`).
