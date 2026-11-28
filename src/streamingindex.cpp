@@ -59,18 +59,52 @@ StreamingIndex::get_chunk(size_t index) const
     return chunks_[index];
 }
 
-void StreamingIndex::wait_for_new_chunks(size_t known_chunks) const
+void StreamingIndex::refresh(IndexSnapshot &snapshot) const
+{
+    const std::lock_guard lock(mutex_);
+    if (snapshot.generation != generation_) {
+        snapshot.chunks.clear();
+        snapshot.generation = generation_;
+    }
+    snapshot.chunks.insert(
+        snapshot.chunks.end(),
+        chunks_.begin() + static_cast<std::ptrdiff_t>(snapshot.chunks.size()),
+        chunks_.end());
+    snapshot.scan_complete = scan_complete_;
+    snapshot.total_files = total_files_;
+}
+
+void StreamingIndex::wait_for_changes(
+    size_t known_chunks, uint64_t known_generation,
+    const std::function<bool()> &interrupted) const
 {
     std::unique_lock lock(mutex_);
-    chunk_available_.wait(lock, [this, known_chunks] {
-        return chunks_.size() > known_chunks || scan_complete_;
+    chunk_available_.wait(lock, [&] {
+        return generation_ != known_generation ||
+               chunks_.size() > known_chunks || scan_complete_ || interrupted();
     });
+}
+
+void StreamingIndex::wake_waiters() const
+{
+    // Taking the lock orders this after any waiter's predicate check, so a
+    // condition set before calling this can't be missed between that check
+    // and the waiter going to sleep.
+    {
+        const std::lock_guard lock(mutex_);
+    }
+    chunk_available_.notify_all();
 }
 
 void StreamingIndex::clear()
 {
-    const std::lock_guard lock(mutex_);
-    chunks_.clear();
-    total_files_ = 0;
-    scan_complete_ = false;
+    {
+        const std::lock_guard lock(mutex_);
+        chunks_.clear();
+        total_files_ = 0;
+        scan_complete_ = false;
+        ++generation_;
+    }
+    // Wake waiters so they notice the generation change
+    chunk_available_.notify_all();
 }
