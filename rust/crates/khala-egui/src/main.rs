@@ -5,6 +5,9 @@
 //! this crate only translates events ([`keymap`]), computes layout
 //! ([`metrics`]) and paints ([`render`]).
 
+// A GUI app: no console window next to it on Windows
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 mod frontend;
 mod hotkey;
 mod keymap;

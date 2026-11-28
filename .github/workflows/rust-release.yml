@@ -1,0 +1,124 @@
+name: Rust Release
+
+# Standalone archives of the Rust frontends (khala-egui, khala-tui) with the
+# themes and commands next to them (the portable layout khala_data_dir()
+# finds). Tags `v*` publish them to the GitHub release; a manual run only
+# uploads them as workflow artifacts.
+
+on:
+  push:
+    tags: [ 'v*' ]
+  workflow_dispatch:
+
+defaults:
+  run:
+    working-directory: rust
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Oldest supported runner: the binary needs glibc >= its version
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            archive: tar.gz
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            archive: zip
+    runs-on: ${{ matrix.os }}
+    name: Release (${{ matrix.target }})
+    permissions:
+      contents: write
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Install Linux build dependencies
+      if: runner.os == 'Linux'
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y \
+          libxkbcommon-dev libxkbcommon-x11-dev \
+          libwayland-dev libxcb1-dev libx11-dev \
+          libgl1-mesa-dev pkg-config
+
+    - uses: dtolnay/rust-toolchain@stable
+      with:
+        targets: ${{ matrix.target }}
+
+    - uses: Swatinem/rust-cache@v2
+      with:
+        workspaces: rust
+
+    - name: Test
+      run: cargo test --workspace --release --target ${{ matrix.target }}
+
+    - name: Build
+      run: cargo build --release --locked --target ${{ matrix.target }} -p khala-egui -p khala-tui
+
+    # Wayland, X11, xkbcommon and GL are loaded at runtime; anything else
+    # linked here would be a new install-time dependency.
+    - name: Check the binaries only link the C library
+      if: runner.os == 'Linux'
+      run: |
+        for bin in khala-egui khala-tui; do
+          libs=$(ldd target/${{ matrix.target }}/release/$bin | awk '{print $1}')
+          echo "$bin: $libs"
+          unexpected=$(echo "$libs" | grep -vE '^(linux-vdso\.so\.1|libc\.so\.6|libm\.so\.6|libgcc_s\.so\.1|/lib64/ld-linux-x86-64\.so\.2)$' || true)
+          if [ -n "$unexpected" ]; then
+            echo "::error::$bin links unexpected libraries: $unexpected"
+            exit 1
+          fi
+        done
+
+    - name: Check the binaries don't need the Visual C++ runtime
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        $dumpbin = Get-ChildItem -Recurse "${env:ProgramFiles}\Microsoft Visual Studio" -Filter dumpbin.exe |
+          Where-Object FullName -like '*Hostx64\x64*' | Select-Object -First 1
+        foreach ($bin in 'khala-egui', 'khala-tui') {
+          $deps = & $dumpbin.FullName /dependents "target\${{ matrix.target }}\release\$bin.exe" | Out-String
+          Write-Output $deps
+          if ($deps -match 'VCRUNTIME|MSVCP|api-ms-win-crt') {
+            Write-Output "::error::$bin.exe depends on the Visual C++ runtime"
+            exit 1
+          }
+        }
+
+    - name: Package
+      id: package
+      run: |
+        version=${GITHUB_REF_NAME#v}
+        [ "$GITHUB_REF_TYPE" = tag ] || version=${GITHUB_SHA::8}
+        name=khala-rust-$version-${{ matrix.target }}
+        dir=../dist/$name
+        mkdir -p $dir
+        exe=""; [ "$RUNNER_OS" = Windows ] && exe=.exe
+        cp target/${{ matrix.target }}/release/khala-egui$exe \
+           target/${{ matrix.target }}/release/khala-tui$exe $dir/
+        cp -r ../themes ../commands ../README.md $dir/
+        cd ../dist
+        if [ "${{ matrix.archive }}" = zip ]; then
+          7z a -tzip $name.zip $name >/dev/null
+        else
+          tar czf $name.tar.gz $name
+        fi
+        echo "file=dist/$name.${{ matrix.archive }}" >> $GITHUB_OUTPUT
+
+    - uses: actions/upload-artifact@v4
+      with:
+        name: khala-rust-${{ matrix.target }}
+        path: ${{ steps.package.outputs.file }}
+
+    - name: Publish to the release
+      if: github.ref_type == 'tag'
+      uses: softprops/action-gh-release@v2
+      with:
+        files: ${{ steps.package.outputs.file }}
