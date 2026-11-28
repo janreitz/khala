@@ -1251,6 +1251,7 @@ dependencies = [
  "libc",
  "memchr",
  "proptest",
+ "rayon",
  "tempfile",
  "windows",
 ]

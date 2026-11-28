@@ -224,6 +224,26 @@ fn multiple_roots() {
     assert_exact(&scan(&o), &want, "two roots");
 }
 
+/// Deviation from the C++, which follows directory symlinks in its
+/// breadth-first phase: like `/bin -> usr/bin` with root `/`, a top-level
+/// directory link is indexed itself but its contents only once, under the
+/// real path.
+#[cfg(unix)]
+#[test]
+fn top_level_directory_symlink_is_not_duplicated() {
+    use std::os::unix::fs::symlink;
+    let dir = TempDir::new("toplink");
+    let r = dir.path();
+    create_files(&r.join("usr/bin"), 3, "tool");
+    symlink(r.join("usr/bin"), r.join("bin")).unwrap();
+
+    let mut want: BTreeSet<PathBuf> = create_files(&r.join("usr/bin"), 3, "tool");
+    want.extend([r.join("usr"), r.join("usr/bin"), r.join("bin")]);
+    let s = scan(&opts(r));
+    assert_exact(&s, &want, "top-level dir symlink");
+    assert!(!s.contains(&r.join("bin/tool_0.txt")));
+}
+
 #[cfg(unix)]
 #[test]
 fn symlinks_do_not_loop() {

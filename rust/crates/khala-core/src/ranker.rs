@@ -10,10 +10,29 @@
 //! pause and drop even while waiting for new chunks.
 //! Its tests port `src/ranker_test.cpp` (every result checked against a full
 //! scan).
+//!
+//! Deviations from the C++:
+//! - The worker always sleeps on the index ([`StreamingIndex::wait_for_change`]),
+//!   also once the scan is complete, so an index reload is picked up while
+//!   idle. The C++ sleeps on its own condition variable after a complete
+//!   scan and only notices a reload on the next request.
+//! - Control calls (`update_*`, `pause`, `resume`, drop) change the request
+//!   state under the state lock before notifying, so the paused wait can't
+//!   miss a wake-up (the C++ sets atomics without the lock there).
+//! - Parallelism comes from rayon's pool instead of spawning threads per
+//!   call.
 
-use crate::index::StreamingIndex;
+use crate::fuzzy;
+use crate::index::{IndexSnapshot, StreamingIndex};
+use crate::indexer::MAX_CHUNK_SIZE;
 use crate::slot::LastWriterWins;
-use std::sync::Arc;
+use rayon::prelude::*;
+use std::cell::RefCell;
+use std::cmp::{Ordering as CmpOrdering, Reverse};
+use std::collections::BinaryHeap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::thread::JoinHandle;
 
 /// One ranked file search result.
 #[derive(Debug, Clone, PartialEq)]
@@ -43,10 +62,66 @@ pub struct ResultUpdate {
 /// use it to wake their event loop (e.g. `egui::Context::request_repaint`).
 pub type Notify = Arc<dyn Fn() + Send + Sync>;
 
+/// Keep at least this many top results, so scrolling doesn't require
+/// re-ranking. The heap grows beyond this if more results are requested.
+const RANKING_HEAP_CAPACITY: usize = 1024;
+
+/// Refining fewer candidates than this runs on the calling thread: handing
+/// work to the pool costs more than scoring them.
+const PARALLEL_REFINE_THRESHOLD: usize = 4096;
+
+const _: () = assert!(
+    MAX_CHUNK_SIZE <= u16::MAX as usize + 1,
+    "local chunk indices are stored as u16"
+);
+
+/// The request, written by the UI thread under `Shared::request`
+#[derive(Debug, Default)]
+struct Request {
+    query: String,
+    requested_count: usize,
+    active: bool,
+    exit: bool,
+    /// Set by every request change, cleared by the worker when it reads it
+    changed: bool,
+}
+
+struct Shared {
+    request: Mutex<Request>,
+    /// Signalled when the request changes, for the paused worker
+    request_changed: Condvar,
+    /// Mirrors of `Request::{changed, active, exit}` that the worker can read
+    /// while holding the index lock (in `wait_for_change`'s predicate)
+    /// without taking the request lock.
+    interrupt: AtomicBool,
+    index: Arc<StreamingIndex>,
+}
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, Request> {
+        self.request.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Applies `f` to the request and wakes the worker wherever it sleeps.
+    fn update(&self, f: impl FnOnce(&mut Request)) {
+        {
+            let mut request = self.lock();
+            f(&mut request);
+            request.changed = true;
+            self.interrupt.store(true, Ordering::Release);
+        }
+        self.request_changed.notify_all();
+        // The worker evaluates `interrupt` under the index lock;
+        // wake_waiters takes that lock, so the store can't be missed.
+        self.index.wake_waiters();
+    }
+}
+
 /// Ranks the index on a worker thread and publishes results to a slot.
 /// Dropping it stops and joins the worker promptly, also mid-scan.
 pub struct StreamingRanker {
-    // Implementation-defined: shared request state, flags, worker handle
+    shared: Arc<Shared>,
+    worker: Option<JoinHandle<()>>,
 }
 
 impl StreamingRanker {
@@ -55,43 +130,436 @@ impl StreamingRanker {
         results: Arc<LastWriterWins<ResultUpdate>>,
         notify: Notify,
     ) -> Self {
-        let _ = (index, results, notify);
-        todo!()
+        let shared = Arc::new(Shared {
+            request: Mutex::new(Request {
+                active: true,
+                changed: true,
+                ..Request::default()
+            }),
+            request_changed: Condvar::new(),
+            interrupt: AtomicBool::new(true),
+            index,
+        });
+        let worker = {
+            let shared = shared.clone();
+            std::thread::Builder::new()
+                .name("khala-ranker".into())
+                .spawn(move || Worker::new(shared, results, notify).run())
+                .expect("spawn ranker thread")
+        };
+        Self {
+            shared,
+            worker: Some(worker),
+        }
     }
 
     /// `query` must already be lowercased ([`crate::fuzzy::lowercase_query`]).
     /// The empty query produces no results.
     pub fn update_query(&self, query: String) {
-        let _ = query;
-        todo!()
+        self.shared.update(|r| r.query = query);
     }
 
     /// How many results the UI needs (visible rows plus look-ahead)
     pub fn update_requested_count(&self, count: usize) {
-        let _ = count;
-        todo!()
+        self.shared.update(|r| r.requested_count = count);
     }
 
     /// Both at once, so the worker never sees one without the other
     pub fn update_request(&self, query: String, count: usize) {
-        let _ = (query, count);
-        todo!()
+        self.shared.update(|r| {
+            r.query = query;
+            r.requested_count = count;
+        });
     }
 
     /// Stops producing updates (e.g. while in app or command search)
     pub fn pause(&self) {
-        todo!()
+        self.shared.update(|r| r.active = false);
     }
 
     pub fn resume(&self) {
-        todo!()
+        self.shared.update(|r| r.active = true);
     }
 }
 
 impl Drop for StreamingRanker {
     fn drop(&mut self) {
-        // Implementation: signal exit, wake the worker (state condvar and
-        // StreamingIndex::wake_waiters), join.
+        self.shared.update(|r| r.exit = true);
+        if let Some(worker) = self.worker.take() {
+            // A panic in the worker has already been reported; don't double
+            // panic while dropping.
+            let _ = worker.join();
+        }
+    }
+}
+
+/// A match inside one chunk; the chunk is implied by where it's stored.
+#[derive(Debug, Clone, Copy)]
+struct ChunkMatch {
+    local_idx: u16,
+    score: f32,
+}
+
+type MatchesByChunk = Vec<Vec<ChunkMatch>>;
+
+/// A match anywhere in the index, as kept in the top-results heap. Ordered
+/// by score only.
+#[derive(Debug, Clone, Copy)]
+struct RankedMatch {
+    chunk_idx: u32,
+    local_idx: u16,
+    score: f32,
+}
+
+impl PartialEq for RankedMatch {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == CmpOrdering::Equal
+    }
+}
+
+impl Eq for RankedMatch {}
+
+impl PartialOrd for RankedMatch {
+    fn partial_cmp(&self, other: &Self) -> Option<CmpOrdering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for RankedMatch {
+    fn cmp(&self, other: &Self) -> CmpOrdering {
+        self.score.total_cmp(&other.score)
+    }
+}
+
+/// All matches of one query over the first `matches.len()` chunks of the
+/// index, plus the best of them.
+#[derive(Debug, Default)]
+struct QueryState {
+    query: String,
+    matches: MatchesByChunk,
+    match_count: usize,
+    /// Min-heap of the best matches, at most `top_capacity` entries
+    top: BinaryHeap<Reverse<RankedMatch>>,
+    top_capacity: usize,
+}
+
+impl QueryState {
+    fn new(query: String, top_capacity: usize) -> Self {
+        Self {
+            query,
+            top_capacity,
+            ..Self::default()
+        }
+    }
+
+    fn push_top(&mut self, m: RankedMatch) {
+        if self.top.len() < self.top_capacity {
+            self.top.push(Reverse(m));
+        } else if let Some(mut lowest) = self.top.peek_mut()
+            && m.score > lowest.0.score
+        {
+            // Replace the lowest-scoring match; PeekMut restores the heap
+            *lowest = Reverse(m);
+        }
+    }
+
+    fn append(&mut self, matches: MatchesByChunk) {
+        for chunk_matches in matches {
+            let chunk_idx = u32::try_from(self.matches.len()).expect("chunk count fits u32");
+            self.match_count += chunk_matches.len();
+            for m in &chunk_matches {
+                self.push_top(RankedMatch {
+                    chunk_idx,
+                    local_idx: m.local_idx,
+                    score: m.score,
+                });
+            }
+            self.matches.push(chunk_matches);
+        }
+    }
+
+    /// Rebuilds the heap from the stored matches, after its capacity grew
+    fn rebuild_top(&mut self) {
+        self.top.clear();
+        let matches = std::mem::take(&mut self.matches);
+        for (chunk_idx, chunk_matches) in matches.iter().enumerate() {
+            for m in chunk_matches {
+                self.push_top(RankedMatch {
+                    chunk_idx: chunk_idx as u32,
+                    local_idx: m.local_idx,
+                    score: m.score,
+                });
+            }
+        }
+        self.matches = matches;
+    }
+}
+
+thread_local! {
+    /// Scratch space for one chunk's matches, so each stored vector is
+    /// allocated exactly once at its final size. Stored vectors live as long
+    /// as their query state, so over-allocation would add up.
+    static SCRATCH: RefCell<Vec<ChunkMatch>> = RefCell::new(Vec::with_capacity(MAX_CHUNK_SIZE));
+}
+
+/// Collects `(local_idx, score)` matches into an exactly sized vector
+fn collect_exact(f: impl FnOnce(&mut Vec<ChunkMatch>)) -> Vec<ChunkMatch> {
+    SCRATCH.with_borrow_mut(|scratch| {
+        scratch.clear();
+        f(scratch);
+        scratch.as_slice().to_vec()
+    })
+}
+
+struct Worker {
+    shared: Arc<Shared>,
+    results: Arc<LastWriterWins<ResultUpdate>>,
+    notify: Notify,
+
+    /// One entry per query typed on the way to the current one: each
+    /// entry's query is a prefix of the next one's, the last is current.
+    /// Matching is monotonic under query extension, so a longer query only
+    /// re-checks a prefix's matches; backspacing pops back to a known entry.
+    /// The empty query is an entry without matches and never a base.
+    stack: Vec<QueryState>,
+    requested_count: usize,
+    /// The chunks the cached state refers to. When its generation changes,
+    /// all cached state is dropped.
+    snapshot: IndexSnapshot,
+    last_update_complete: bool,
+}
+
+impl Worker {
+    fn new(
+        shared: Arc<Shared>,
+        results: Arc<LastWriterWins<ResultUpdate>>,
+        notify: Notify,
+    ) -> Self {
+        Self {
+            shared,
+            results,
+            notify,
+            stack: Vec::new(),
+            requested_count: 0,
+            snapshot: IndexSnapshot::default(),
+            last_update_complete: false,
+        }
+    }
+
+    fn run(mut self) {
+        loop {
+            // Take the request; sleep while paused
+            let request = {
+                let mut request = self.shared.lock();
+                while !request.active && !request.exit {
+                    request = self
+                        .shared
+                        .request_changed
+                        .wait(request)
+                        .unwrap_or_else(PoisonError::into_inner);
+                }
+                if request.exit {
+                    return;
+                }
+                self.shared.interrupt.store(false, Ordering::Release);
+                let changed = std::mem::take(&mut request.changed);
+                changed.then(|| (request.query.clone(), request.requested_count))
+            };
+
+            let mut changed = false;
+
+            // Cached matches identify paths by chunk index, which is only
+            // meaningful within one index generation
+            let known_generation = self.snapshot.generation;
+            self.shared.index.refresh(&mut self.snapshot);
+            if self.snapshot.generation != known_generation {
+                self.stack.clear();
+                changed = true;
+            }
+
+            if let Some((query, count)) = request {
+                self.requested_count = count;
+                self.select_query(query);
+                self.set_requested_count(count);
+                changed = true;
+            } else if self.stack.is_empty() {
+                // After a generation change without a new request
+                let query = self.shared.lock().query.clone();
+                self.select_query(query);
+                self.set_requested_count(self.requested_count);
+            }
+
+            // Extend the current query's matches to chunks indexed since
+            let covered = self.current().matches.len();
+            let available = self.snapshot.chunks.len();
+            if covered < available {
+                let query = self.current().query.clone();
+                let matches = self.score_chunks(&query, covered, available);
+                self.current_mut().append(matches);
+                changed = true;
+            }
+
+            if changed || (self.snapshot.scan_complete && !self.last_update_complete) {
+                self.report();
+            }
+
+            // Sleep until the index differs from our snapshot, or the
+            // request changes
+            let interrupt = &self.shared.interrupt;
+            self.shared.index.wait_for_change(
+                self.snapshot.chunks.len(),
+                self.snapshot.generation,
+                self.snapshot.scan_complete,
+                &|| interrupt.load(Ordering::Acquire),
+            );
+        }
+    }
+
+    fn current(&self) -> &QueryState {
+        self.stack
+            .last()
+            .expect("stack is never empty after select_query")
+    }
+
+    fn current_mut(&mut self) -> &mut QueryState {
+        self.stack
+            .last_mut()
+            .expect("stack is never empty after select_query")
+    }
+
+    fn select_query(&mut self, query: String) {
+        if query.is_empty() {
+            // The empty query shows no results; nothing is worth keeping
+            self.stack.clear();
+            self.stack
+                .push(QueryState::new(query, RANKING_HEAP_CAPACITY));
+            return;
+        }
+
+        // Keep only entries whose query is a prefix of the new one
+        while self
+            .stack
+            .last()
+            .is_some_and(|top| top.query.is_empty() || !query.starts_with(&top.query))
+        {
+            self.stack.pop();
+        }
+        if self.stack.last().is_some_and(|top| top.query == query) {
+            return; // backspaced to (or resumed with) a known query
+        }
+
+        let mut next = QueryState::new(query, RANKING_HEAP_CAPACITY.max(self.requested_count));
+        if let Some(base) = self.stack.last() {
+            let refined = self.refine(base, &next.query);
+            next.append(refined);
+        }
+        // Chunks the base didn't cover yet are scanned by the caller
+        self.stack.push(next);
+    }
+
+    fn set_requested_count(&mut self, count: usize) {
+        let state = self.current_mut();
+        if count <= state.top_capacity {
+            return;
+        }
+        // A full heap may have dropped matches the larger count needs. Grow
+        // geometrically so scrolling doesn't re-rank on every step.
+        let was_full = state.top.len() >= state.top_capacity;
+        state.top_capacity = count.max(2 * state.top_capacity);
+        if was_full {
+            state.rebuild_top();
+        }
+    }
+
+    fn score_chunks(&self, query: &str, first: usize, last: usize) -> MatchesByChunk {
+        if query.is_empty() {
+            // No results, but the chunks count as covered
+            return vec![Vec::new(); last - first];
+        }
+        let q = query.as_bytes();
+        // Every match is kept; the score only orders them. Filtering on the
+        // score would break refinement, which relies on extending the query
+        // only ever shrinking the match set.
+        self.snapshot.chunks[first..last]
+            .par_iter()
+            .map(|chunk| {
+                debug_assert!(chunk.len() <= MAX_CHUNK_SIZE);
+                collect_exact(|out| {
+                    for (i, path) in chunk.iter().enumerate() {
+                        if let Some(score) = fuzzy::score(path, q) {
+                            out.push(ChunkMatch {
+                                local_idx: i as u16,
+                                score,
+                            });
+                        }
+                    }
+                })
+            })
+            .collect()
+    }
+
+    fn refine(&self, base: &QueryState, query: &str) -> MatchesByChunk {
+        let q = query.as_bytes();
+        let refine_chunk = |(chunk_idx, candidates): (usize, &Vec<ChunkMatch>)| {
+            if candidates.is_empty() {
+                return Vec::new();
+            }
+            let chunk = &self.snapshot.chunks[chunk_idx];
+            collect_exact(|out| {
+                for c in candidates {
+                    if let Some(score) = fuzzy::score(chunk.get(usize::from(c.local_idx)), q) {
+                        out.push(ChunkMatch {
+                            local_idx: c.local_idx,
+                            score,
+                        });
+                    }
+                }
+            })
+        };
+        if base.match_count < PARALLEL_REFINE_THRESHOLD {
+            base.matches.iter().enumerate().map(refine_chunk).collect()
+        } else {
+            base.matches
+                .par_iter()
+                .enumerate()
+                .map(refine_chunk)
+                .collect()
+        }
+    }
+
+    fn report(&mut self) {
+        let state = self.current();
+        let n = self.requested_count.min(state.top.len());
+
+        // Sort a copy: the heap has to stay intact for later chunks
+        let mut best: Vec<RankedMatch> = state.top.iter().map(|r| r.0).collect();
+        if n < best.len() {
+            best.select_nth_unstable_by(n, |a, b| b.cmp(a));
+            best.truncate(n);
+        }
+        best.sort_unstable_by(|a, b| b.cmp(a));
+
+        let results = best
+            .iter()
+            .map(|m| FileResult {
+                path: self.snapshot.chunks[m.chunk_idx as usize]
+                    .get(usize::from(m.local_idx))
+                    .to_vec(),
+                score: m.score,
+            })
+            .collect();
+        let update = ResultUpdate {
+            results,
+            query: state.query.clone(),
+            scan_complete: self.snapshot.scan_complete
+                && state.matches.len() == self.snapshot.chunks.len(),
+            total_files: self.snapshot.total_files,
+            processed_chunks: state.matches.len(),
+            total_matches: state.match_count,
+        };
+        self.last_update_complete = update.scan_complete;
+        self.results.write(update);
+        (self.notify)();
     }
 }
 
@@ -103,6 +571,60 @@ pub fn rank_top_n<T>(
     score: impl Fn(&T) -> Option<f32>,
     n: usize,
 ) -> Vec<(usize, f32)> {
-    let _ = (items, score, n);
-    todo!()
+    if n == 0 {
+        return Vec::new();
+    }
+    let mut top: BinaryHeap<Reverse<(OrdF32, usize)>> = BinaryHeap::with_capacity(n + 1);
+    for (i, item) in items.iter().enumerate() {
+        let Some(s) = score(item) else { continue };
+        if top.len() < n {
+            top.push(Reverse((OrdF32(s), i)));
+        } else if let Some(mut lowest) = top.peek_mut()
+            && s > lowest.0.0.0
+        {
+            *lowest = Reverse((OrdF32(s), i));
+        }
+    }
+    let mut out: Vec<(usize, f32)> = top.into_iter().map(|Reverse((s, i))| (i, s.0)).collect();
+    // Best first; ties by original order, like a stable sort of the C++ heap
+    out.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+    out
+}
+
+/// `f32` ordered by `total_cmp`, consistently across all comparison traits
+#[derive(Debug, Clone, Copy)]
+struct OrdF32(f32);
+
+impl PartialEq for OrdF32 {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == CmpOrdering::Equal
+    }
+}
+
+impl Eq for OrdF32 {}
+
+impl PartialOrd for OrdF32 {
+    fn partial_cmp(&self, other: &Self) -> Option<CmpOrdering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for OrdF32 {
+    fn cmp(&self, other: &Self) -> CmpOrdering {
+        self.0.total_cmp(&other.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rank_top_n_orders_and_skips() {
+        let items = [3.0, -1.0, 7.0, f32::NAN, 5.0, 7.0];
+        let ranked = rank_top_n(&items, |&x| if x.is_nan() { None } else { Some(x) }, 3);
+        assert_eq!(ranked, vec![(2, 7.0), (5, 7.0), (4, 5.0)]);
+        assert!(rank_top_n(&items, |&x| Some(x), 0).is_empty());
+        assert_eq!(rank_top_n(&items[..2], |&x| Some(x), 10).len(), 2);
+    }
 }

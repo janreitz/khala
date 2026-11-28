@@ -102,7 +102,12 @@ Mapping notes:
   - Scorer bake-off: memchr port shipped. nucleo-matcher disqualified: its
     Unicode case folding changes the match set (1251 of 770k pairs differ,
     all non-ASCII queries) and it's 4-10x slower.
-- Phase 2: next (ranker, app model).
+- Phase 2: 2A (ranker) done: port of the C++ refinement stack, 9 integration
+  tests (ranker_test.cpp port plus reload-while-idle, pause/resume, request
+  stress, prompt drop), 50 release + 10 debug repeat runs clean. Typing
+  latency on a /usr index (591k paths), request to complete update: first
+  keystroke 5.7 ms, extending 1-9 ms, backspacing < 0.1 ms (cached).
+  2B (app model) in progress.
 
 Follow-ups from Phase 1:
 - 1-character queries are ~17% slower than C++ (8 candidates scored per
@@ -125,10 +130,12 @@ goldens follow the C++.
 - Indexer never descends into directory symlinks (indexes the link itself).
   The C++ follows them in its breadth-first phase, so with root `/` it
   indexes `/usr/bin`, `/usr/lib` etc. twice via `/bin`, `/lib` (~85k
-  duplicates on Ubuntu). Test still to be added (Phase 2).
+  duplicates on Ubuntu).
 - Windows: `\` counts as a path separator for the filename bonus
   (`fuzzy.rs`).
 - Config and theme files: trailing `\r` stripped (`config.rs`).
+- Ranker always sleeps on the index (`wait_for_change`), so a reload after a
+  complete scan is noticed without a new request (`ranker.rs`).
 - Cursor moves by characters, any printable text accepted (`update.rs`).
 - Frontends hit-test; the app model gets item indices (`khala-app`).
 - Stale ranker updates are ignored (`ranker.rs`, `khala-app`).
