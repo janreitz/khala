@@ -31,7 +31,7 @@ fn main() -> eframe::Result {
     let config = loaded.config;
     let startup_errors = loaded.warnings;
 
-    let options = eframe::NativeOptions {
+    let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_app_id("khala")
             .with_title("khala")
@@ -45,6 +45,7 @@ fn main() -> eframe::Result {
             .with_inner_size([FALLBACK_WIDTH, 48.0]),
         ..Default::default()
     };
+    platform::force_x11(&mut options);
     eframe::run_native(
         "khala",
         options,

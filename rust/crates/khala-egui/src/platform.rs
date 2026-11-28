@@ -13,10 +13,26 @@ pub struct MonitorRect {
     pub height: f32,
 }
 
-/// Whether winit will use its X11 backend (it prefers Wayland when available)
+/// Whether we run on X11, including XWayland. Wayland clients can't position
+/// their own windows (and GNOME has no layer-shell), so like the C++ build we
+/// prefer X11 whenever there is a display for it; see [`force_x11`].
 pub fn uses_x11() -> bool {
-    cfg!(target_os = "linux") && std::env::var_os("WAYLAND_DISPLAY").is_none()
+    cfg!(target_os = "linux") && std::env::var_os("DISPLAY").is_some()
 }
+
+/// Makes winit use X11 even where it would pick Wayland
+#[cfg(target_os = "linux")]
+pub fn force_x11(options: &mut eframe::NativeOptions) {
+    use winit::platform::x11::EventLoopBuilderExtX11;
+    if uses_x11() {
+        options.event_loop_builder = Some(Box::new(|builder| {
+            builder.with_x11();
+        }));
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn force_x11(_options: &mut eframe::NativeOptions) {}
 
 /// Call before any other thread exists.
 pub fn prepare_environment() {

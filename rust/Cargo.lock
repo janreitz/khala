@@ -1696,6 +1696,7 @@ dependencies = [
  "khala-core",
  "raw-window-handle",
  "tempfile",
+ "winit",
  "x11rb",
 ]
 
