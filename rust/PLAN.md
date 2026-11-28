@@ -110,7 +110,9 @@ Mapping notes:
   2B (app model) merged: all 7 C++ input-handling transcripts match field by
   field; 31 unit/app tests including end-to-end file search and index
   reload with the real ranker (30 repeat runs clean).
-- Phase 3: next (egui and ratatui frontends).
+- Phase 3: done (code), awaiting manual testing. `khala-egui` (28 tests,
+  headless render of a real App) and `khala-tui` (20 tests, TestBackend).
+  Neither binary has been run by an agent.
 
 Notes for Phase 3 from 2B:
 - After hiding the window for any reason, the frontend calls
@@ -119,6 +121,19 @@ Notes for Phase 3 from 2B:
 - The frontend loads the config and passes its warnings in
   `AppOptions::startup_errors`; `max_visible_items` starts at 10 until the
   first `Input::Viewport`.
+
+Follow-ups from Phase 3:
+- `spawn_detached` uses null stdio, so terminal editors (`editor = vim`)
+  can't work from khala-tui.
+- `capture_stdout` (stdout_to_clipboard) inherits stderr, which draws over
+  the TUI; should be piped or null.
+- Actions run synchronously in `App::handle`; a slow stdout_to_clipboard
+  command freezes the UI (both frontends).
+- egui: `font_name` ignored (default egui font); highlights underlined, not
+  bold; ✓/⟳/⚠ glyphs missing from default fonts (drawn/ASCII instead);
+  input text doesn't scroll on overflow; ellipsis at the end, not middle.
+- tui: colors from the terminal palette, not the theme; Ctrl+digit only with
+  the kitty keyboard protocol.
 
 Follow-ups from Phase 1:
 - 1-character queries are ~17% slower than C++ (8 candidates scored per
