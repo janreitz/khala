@@ -550,19 +550,24 @@ static void pointer_axis_relative_direction_handler(void *, wl_pointer *,
 {
 }
 
-static const wl_pointer_listener pointer_listener = {
-    .enter = pointer_enter_handler,
-    .leave = pointer_leave_handler,
-    .motion = pointer_motion_handler,
-    .button = pointer_button_handler,
-    .axis = pointer_axis_handler,
-    .frame = pointer_frame_handler,
-    .axis_source = pointer_axis_source_handler,
-    .axis_stop = pointer_axis_stop_handler,
-    .axis_discrete = pointer_axis_discrete_handler,
-    .axis_value120 = pointer_axis_value120_handler,
-    .axis_relative_direction = pointer_axis_relative_direction_handler,
-};
+// Value-initialized, then filled in: newer libwayland versions add members
+// (e.g. `warp`) that older headers don't have. The seat is bound at version
+// 1, so events from later versions are never sent and may stay null.
+static const wl_pointer_listener pointer_listener = [] {
+    wl_pointer_listener listener{};
+    listener.enter = pointer_enter_handler;
+    listener.leave = pointer_leave_handler;
+    listener.motion = pointer_motion_handler;
+    listener.button = pointer_button_handler;
+    listener.axis = pointer_axis_handler;
+    listener.frame = pointer_frame_handler;
+    listener.axis_source = pointer_axis_source_handler;
+    listener.axis_stop = pointer_axis_stop_handler;
+    listener.axis_discrete = pointer_axis_discrete_handler;
+    listener.axis_value120 = pointer_axis_value120_handler;
+    listener.axis_relative_direction = pointer_axis_relative_direction_handler;
+    return listener;
+}();
 
 // Seat listener - handles input device capabilities
 void seat_capabilities_handler(void *data, wl_seat *seat, uint32_t caps)

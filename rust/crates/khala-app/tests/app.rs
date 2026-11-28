@@ -475,12 +475,25 @@ fn file_search_end_to_end() {
         &["alpha/readme.md", "alpha/other.txt", "beta/notes.txt"],
         vec![],
     );
+    // Matching runs on the full path, so the temp dir prefix can make other
+    // entries match too (on Windows, `...\AppData\Local\Temp\...` contains
+    // r-e-a-d-m-e). The file itself must rank first.
     type_text(&mut f.app, "readme");
-    f.wait_until(|app| !app.state().items.is_empty());
+    f.wait_until(|app| {
+        app.state()
+            .items
+            .first()
+            .is_some_and(|i| i.title.ends_with("readme.md"))
+    });
     let items = &f.app.state().items;
-    assert_eq!(items.len(), 1);
+    let result_count = items.len();
+    let separator = std::path::MAIN_SEPARATOR;
     assert!(items[0].title.starts_with("\u{1f4c4} "));
-    assert!(items[0].title.ends_with("alpha/readme.md"));
+    assert!(
+        items[0]
+            .title
+            .ends_with(&format!("alpha{separator}readme.md"))
+    );
     assert!(items[0].description.starts_with('-'));
 
     // Context menu and back
@@ -488,7 +501,7 @@ fn file_search_end_to_end() {
     assert!(matches!(f.app.state().mode, AppMode::ContextMenu { .. }));
     assert_eq!(f.app.state().items[0].title, "Open File");
     f.app.handle(key(Key::Left));
-    assert_eq!(f.app.state().items.len(), 1);
+    assert_eq!(f.app.state().items.len(), result_count);
     assert!(f.app.state().items[0].title.ends_with("readme.md"));
 
     // A new query replaces the results

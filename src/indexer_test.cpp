@@ -13,10 +13,10 @@
 #include <filesystem>
 #include <fstream>
 #include <optional>
+#include <random>
 #include <set>
 #include <string>
 #include <thread>
-#include <unistd.h>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -41,7 +41,7 @@ struct TempDir {
 
     explicit TempDir(const std::string &name)
         : path(fs::temp_directory_path() / ("khala_indexer_test_" + name + "_" +
-                                            std::to_string(::getpid())))
+                                            std::to_string(std::random_device{}())))
     {
         fs::remove_all(path);
         fs::create_directories(path);
