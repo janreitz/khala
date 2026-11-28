@@ -5,7 +5,12 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-eframe = { version = "0.37.0", default-features = false, features = ["glow", "wayland", "x11", "default_fonts"] }
+# `system_fonts` only fills in glyphs the bundled fonts lack (e.g. CJK file
+# names, the file/folder icons); text is still drawn in egui's bundled font.
+eframe = { version = "0.37.0", default-features = false, features = ["glow", "wayland", "x11", "default_fonts", "system_fonts"] }
+# Only there to render color emoji fonts (e.g. Noto Color Emoji for the icons),
+# which eframe doesn't forward a feature for
+epaint = { version = "0.37.0", default-features = false, features = ["color_fonts"] }
 global-hotkey = "0.10.0"
 khala-app = { version = "0.1.0", path = "../khala-app" }
 khala-core = { version = "0.1.0", path = "../khala-core" }
