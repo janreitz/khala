@@ -1,0 +1,17 @@
+Text:hello
+Key:Left
+Key:Left
+Text:X
+Key:Home
+Key:Delete
+Key:Left
+Key:End
+Key:BackSpace
+Key:Right
+Key:Left
+Key:Home
+Key:BackSpace
+Key:End
+Key:Delete
+Text:a b
+Key:Space

@@ -1,0 +1,187 @@
+step=Text:hello
+events=InputChanged,InputChanged,InputChanged,InputChanged,InputChanged
+input=hello
+cursor=5
+mode=FileSearch:
+selected=0
+visible_offset=0
+items=30
+first_item=📄 /nonexistent/khala-golden/file_00.txt
+history_index=none
+
+step=Key:Left
+events=CursorPositionChanged
+input=hello
+cursor=4
+mode=FileSearch:
+selected=0
+visible_offset=0
+items=30
+first_item=📄 /nonexistent/khala-golden/file_00.txt
+history_index=none
+
+step=Key:Left
+events=CursorPositionChanged
+input=hello
+cursor=3
+mode=FileSearch:
+selected=0
+visible_offset=0
+items=30
+first_item=📄 /nonexistent/khala-golden/file_00.txt
+history_index=none
+
+step=Text:X
+events=InputChanged
+input=helXlo
+cursor=4
+mode=FileSearch:
+selected=0
+visible_offset=0
+items=30
+first_item=📄 /nonexistent/khala-golden/file_00.txt
+history_index=none
+
+step=Key:Home
+events=CursorPositionChanged
+input=helXlo
+cursor=0
+mode=FileSearch:
+selected=0
+visible_offset=0
+items=30
+first_item=📄 /nonexistent/khala-golden/file_00.txt
+history_index=none
+
+step=Key:Delete
+events=InputChanged
+input=elXlo
+cursor=0
+mode=FileSearch:
+selected=0
+visible_offset=0
+items=30
+first_item=📄 /nonexistent/khala-golden/file_00.txt
+history_index=none
+
+step=Key:Left
+events=
+input=elXlo
+cursor=0
+mode=FileSearch:
+selected=0
+visible_offset=0
+items=30
+first_item=📄 /nonexistent/khala-golden/file_00.txt
+history_index=none
+
+step=Key:End
+events=CursorPositionChanged
+input=elXlo
+cursor=5
+mode=FileSearch:
+selected=0
+visible_offset=0
+items=30
+first_item=📄 /nonexistent/khala-golden/file_00.txt
+history_index=none
+
+step=Key:BackSpace
+events=InputChanged
+input=elXl
+cursor=4
+mode=FileSearch:
+selected=0
+visible_offset=0
+items=30
+first_item=📄 /nonexistent/khala-golden/file_00.txt
+history_index=none
+
+step=Key:Right
+events=ContextMenuToggled
+input=elXl
+cursor=4
+mode=ContextMenu:/nonexistent/khala-golden/file_00.txt
+selected=0
+visible_offset=0
+items=5
+first_item=Open File
+history_index=none
+
+step=Key:Left
+events=ContextMenuToggled
+input=elXl
+cursor=4
+mode=FileSearch:elXl
+selected=0
+visible_offset=0
+items=5
+first_item=Open File
+history_index=none
+
+step=Key:Home
+events=CursorPositionChanged
+input=elXl
+cursor=0
+mode=FileSearch:elXl
+selected=0
+visible_offset=0
+items=5
+first_item=Open File
+history_index=none
+
+step=Key:BackSpace
+events=
+input=elXl
+cursor=0
+mode=FileSearch:elXl
+selected=0
+visible_offset=0
+items=5
+first_item=Open File
+history_index=none
+
+step=Key:End
+events=CursorPositionChanged
+input=elXl
+cursor=4
+mode=FileSearch:elXl
+selected=0
+visible_offset=0
+items=5
+first_item=Open File
+history_index=none
+
+step=Key:Delete
+events=
+input=elXl
+cursor=4
+mode=FileSearch:elXl
+selected=0
+visible_offset=0
+items=5
+first_item=Open File
+history_index=none
+
+step=Text:a b
+events=InputChanged,InputChanged,InputChanged
+input=elXla b
+cursor=7
+mode=FileSearch:elXl
+selected=0
+visible_offset=0
+items=5
+first_item=Open File
+history_index=none
+
+step=Key:Space
+events=
+input=elXla b
+cursor=7
+mode=FileSearch:elXl
+selected=0
+visible_offset=0
+items=5
+first_item=Open File
+history_index=none
+

@@ -6,3 +6,4 @@ out
 build
 build-wayland
 build-asan
+rust/target/

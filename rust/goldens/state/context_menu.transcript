@@ -1,0 +1,110 @@
+step=Key:Down
+events=SelectionChanged
+input=
+cursor=0
+mode=FileSearch:
+selected=1
+visible_offset=0
+items=30
+first_item=📄 /nonexistent/khala-golden/file_00.txt
+history_index=none
+
+step=Key:Tab
+events=ContextMenuToggled
+input=
+cursor=0
+mode=ContextMenu:/nonexistent/khala-golden/file_01.txt
+selected=0
+visible_offset=0
+items=5
+first_item=Open File
+history_index=none
+
+step=Key:Down
+events=SelectionChanged
+input=
+cursor=0
+mode=ContextMenu:/nonexistent/khala-golden/file_01.txt
+selected=1
+visible_offset=0
+items=5
+first_item=Open File
+history_index=none
+
+step=Key:Down
+events=SelectionChanged
+input=
+cursor=0
+mode=ContextMenu:/nonexistent/khala-golden/file_01.txt
+selected=2
+visible_offset=0
+items=5
+first_item=Open File
+history_index=none
+
+step=Key:Left
+events=ContextMenuToggled
+input=
+cursor=0
+mode=FileSearch:
+selected=2
+visible_offset=0
+items=5
+first_item=Open File
+history_index=none
+
+step=Key:Tab
+events=
+input=
+cursor=0
+mode=FileSearch:
+selected=2
+visible_offset=0
+items=5
+first_item=Open File
+history_index=none
+
+step=Key:Tab
+events=
+input=
+cursor=0
+mode=FileSearch:
+selected=2
+visible_offset=0
+items=5
+first_item=Open File
+history_index=none
+
+step=Key:Right
+events=
+input=
+cursor=0
+mode=FileSearch:
+selected=2
+visible_offset=0
+items=5
+first_item=Open File
+history_index=none
+
+step=Key:Return
+events=ActionRequested(5)
+input=
+cursor=0
+mode=FileSearch:
+selected=2
+visible_offset=0
+items=5
+first_item=Open File
+history_index=none
+
+step=Key:Escape
+events=ExitRequested
+input=
+cursor=0
+mode=FileSearch:
+selected=2
+visible_offset=0
+items=5
+first_item=Open File
+history_index=none
+

@@ -1,0 +1,26 @@
+# Moving the selection with keys and the scroll wheel. The harness doesn't
+# run adjust_visible_range (the launcher does), so only scrolling moves the
+# viewport here.
+Key:Down
+Key:Down
+Key:Down
+Key:Down
+Key:Down
+Key:Down
+Key:Down
+Key:Down
+Key:Down
+Key:Down
+Key:Down
+Key:Down
+Key:Up
+Scroll:Down
+Scroll:Down
+Scroll:Down
+Scroll:Up
+Scroll:Up
+Scroll:Up
+Scroll:Up
+Key:Ctrl+3
+Key:Ctrl+0
+Key:Return

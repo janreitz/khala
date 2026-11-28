@@ -1,0 +1,203 @@
+# Khala Rust rewrite: plan
+
+Goal: a Rust port of khala that keeps what makes it fast (streaming parallel
+index, SIMD-assisted fuzzy scoring, incremental refinement ranker) and keeps
+the behavior people rely on. It replaces the hand-written X11/Wayland/Win32
+window code with egui/winit, and adds a ratatui terminal frontend that uses
+the same app model.
+
+## Methodology
+
+1. **The C++ code is the spec.** Port behavior, not syntax. Where the C++ has
+   a known bug (slow Escape: the quit path waits for the full scan; flicker:
+   single-buffered drawing), fix it in Rust and note it, don't reproduce it.
+2. **Freeze behavior before porting.** Generate golden data from the C++ build
+   (fuzzy scores, highlight positions, config round-trips, state-machine
+   transcripts). Every Rust crate must pass the goldens. This makes subagent
+   output checkable without trusting it.
+3. **Benchmarks are acceptance criteria.** Speed is the point of khala, so the
+   C++ benchmarks (`indexer_benchmark`, `simd_benchmark`, ranker typing
+   sessions) get Rust equivalents. A crate isn't done if it's measurably
+   slower on the same machine and corpus.
+4. **Interfaces first, then fan out.** Before any parallel work, the
+   workspace, crate boundaries and public signatures (with `todo!()` bodies)
+   are written and reviewed. Subagents fill in implementations against fixed
+   interfaces; they don't design them.
+5. **De-risk the reason for the rewrite first.** The rewrite exists because
+   of window/platform jank. A frontend spike validates egui/winit on this
+   machine *before* porting anything else.
+6. **Subagents get narrow, testable tasks; the hard parts stay with the
+   lead.** Mechanical ports with goldens (config, actions, app scanning,
+   packed strings, the state machine) suit Sonnet subagents. The ranker's
+   concurrency and the fuzzy scorer's exact float behavior are reviewed
+   line by line by the lead or done by it directly.
+7. **Isolation and review.** Each subagent works in its own git worktree on
+   its own crate, so they can't conflict. The lead merges, runs the full
+   test + bench suite, and reviews every diff before it lands.
+
+## Target architecture
+
+Cargo workspace at `rust/`, next to the C++ tree, which stays as the
+reference and golden-data generator until parity is reached.
+
+```
+rust/
+  crates/
+    khala-core/      no UI, no platform windowing
+      packed.rs        PackedStrings: Vec<u8> data + Vec<u32> offsets
+      index.rs         StreamingIndex: Mutex<{chunks: Vec<Arc<PackedStrings>>,
+                       generation, scan_complete}> + Condvar; IndexSnapshot
+      indexer.rs       parallel streaming scan, cancellable (stop flag)
+      fuzzy.rs         fuzzy_score_5 (scalar) + fast path via memchr
+                       (memrchr for last '/', memchr2 for case-insensitive find)
+      highlight.rs     fuzzy_match / fuzzy_match_optimal
+      ranker.rs        StreamingRanker: refinement stack, top-k heap,
+                       generation-aware, worker thread
+      slot.rs          LastWriterWins<T> (Mutex<Option<T>> or arc-swap)
+      config.rs        config.ini + theme .ini + commands/*.ini parsing,
+                       serialization (same file format, same defaults)
+      history.rs       history.txt load/save
+      apps.rs          .desktop scanning (Linux), Start Menu (Windows)
+      actions.rs       Command enum, process_command, file actions
+      platform.rs      clipboard (arboard), open (open crate), run custom
+                       command, autostart
+    khala-app/       frontend-agnostic app model, port of ui.cpp
+      state.rs         State, AppMode (FileSearch, ContextMenu, AppSearch,
+                       CommandSearch, Error)
+      input.rs         Key/Mouse input enum (frontend-neutral)
+      update.rs        handle_input(&mut State, Input) -> Vec<Event>,
+                       event -> Effect processing, ranker wiring
+      layout.rs        item heights, visible range, pagination text
+    khala-egui/      binary: eframe frontend, borderless/transparent/on-top
+                     window, background mode via global-hotkey (X11, Windows)
+    khala-tui/       binary: ratatui + crossterm frontend
+  goldens/           generated from the C++ build, checked in
+  tools/             C++ golden generators (small mains linked against src/)
+```
+
+Both frontends only translate their native input into `khala_app::Input`,
+call `update`, and render `State`. All logic lives in `khala-app` and below.
+
+Mapping notes:
+- `parallel_for` becomes rayon. The C++ spawns threads on every call; a rayon
+  pool removes that cost, so revisit `PARALLEL_REFINE_THRESHOLD` with benchmarks.
+- Paths: store raw bytes on Unix (`OsStrExt`), UTF-16 to WTF-8 on Windows,
+  matching `platform::push_path`. Never require UTF-8 paths.
+- `std::variant` + `overloaded` maps to enums + `match`. `std::expected` maps to `Result`.
+- Text rendering moves from Pango to egui's own text layout. Theme colors and
+  font size carry over; the exact look (font, hinting) won't, and that's
+  accepted.
+
+## Status
+
+- Phase 0: 0.1–0.4 done (2026-11-28). 0.5 (match-quality eval) open: needs
+  real queries, see below.
+- Phase 1: not started. Subagents start after the interfaces are reviewed.
+
+## Deliberate deviations from the C++
+
+Collected from the module docs; each needs a Rust test of its own, since the
+goldens follow the C++.
+
+- Indexer is cancellable; quitting doesn't wait for the scan (`indexer.rs`).
+- Windows: `\` counts as a path separator for the filename bonus
+  (`fuzzy.rs`).
+- Config and theme files: trailing `\r` stripped (`config.rs`).
+- Cursor moves by characters, any printable text accepted (`update.rs`).
+- Frontends hit-test; the app model gets item indices (`khala-app`).
+- Stale ranker updates are ignored (`ranker.rs`, `khala-app`).
+- Clipboard content must survive quitting on X11/Wayland (`platform.rs`).
+
+## Phases and subtasks
+
+### Phase 0: groundwork (lead, sequential)
+- 0.1 Workspace skeleton, CI on Linux and Windows (`cargo test`,
+  `clippy -D warnings`, `fmt`). Cross-platform is a core requirement, so
+  every phase must stay green on Windows, not just at the end.
+- 0.2 Public interfaces for every module above, with `todo!()` bodies and doc
+  comments stating the C++ function each one ports.
+- 0.3 Golden generators in `rust/tools/` (C++), output to `rust/goldens/`:
+  - fuzzy: corpus of ~50k real-ish paths × ~200 queries -> match/no-match
+    (must agree exactly) and C++ rank of each match (reference only; scores
+    may differ).
+  - config: sample configs -> parsed values -> re-serialized text.
+  - state machine: scripted input sequences -> resulting mode/input/
+    selection/visible range/events per step.
+- 0.4 **Frontend spike (go/no-go).** Minimal eframe window: borderless,
+  transparent, rounded, positioned at the configured ratio, resizes to
+  content, gets focus when shown from a GNOME shortcut, both as a native
+  Wayland and an X11 client, and on Windows. Hide/show with global-hotkey on
+  X11 and Windows. Measure cold start to first frame (goal: under 150 ms). If
+  this fails, stop and rethink before porting anything.
+- 0.5 Match-quality eval: ~50 (query -> file the user meant) pairs over a
+  realistic tree, scored by mean reciprocal rank. Used to compare scorers
+  and catch regressions; not a parity test.
+
+### Phase 1: core leaf modules (parallel subagents, one worktree each)
+- 1A `packed`, `index`, `indexer`: port + `indexer_test` + benchmark vs
+  `indexer_benchmark`. Indexer takes a stop flag.
+- 1B `fuzzy`, `highlight`: bake-off between (a) a port of `fuzzy_score_5`
+  using memchr and (b) `nucleo-matcher`. Hard requirements for both: same
+  match/no-match decisions as the C++ (subsequence, case-insensitive), so a
+  longer query can only remove matches (property test), and speed within
+  5% of C++ on `simd_benchmark`'s corpus, or faster. Pick by speed first,
+  then by the quality eval (0.5).
+- 1C `config`, `history`: goldens for parse and round-trip, all themes and
+  shipped `commands/*.ini` parse.
+- 1D `apps`, `actions`, `platform`: port behavior; unit tests where possible,
+  manual checklist otherwise (clipboard, open, custom command env vars).
+
+### Phase 2: ranker and app model
+- 2A `ranker` (lead, or subagent with line-by-line lead review): port of the
+  refinement stack, generation handling and wake-ups; port `ranker_test`
+  (full-scan oracle) and add a loom or stress test for wake-up races.
+- 2B `khala-app` (subagent): port `ui.cpp` state machine against the
+  state-machine goldens; wire ranker + LastWriterWins results.
+
+### Phase 3: frontends (parallel subagents)
+- 3A `khala-egui`: build on the spike; render State; double-buffered by
+  construction. Background mode, history, context menu, hotkeys shown in rows.
+- 3B `khala-tui`: same features minus background mode; fzf-like layout.
+
+### Phase 4: parity and switch-over (lead)
+- Side-by-side benchmark table C++ vs Rust (index time for `/`, typing
+  session latency p50/p99, memory).
+- Manual behavior checklist from README (modes, prefixes, keys, custom
+  commands, config overwrite on exit).
+- Decide: switch default, keep C++ until Windows is verified, delete C++.
+
+## Acceptance criteria per subagent task
+- Builds; `cargo test` and `cargo clippy -D warnings` clean in its crate.
+- Goldens pass (where applicable), benchmark within 5% of C++ or faster.
+- No changes outside its crate or interface signatures changed only with a
+  note explaining why (lead decides).
+- Short report: what was ported, deviations from C++, open questions.
+
+## Decisions
+- `rust/` workspace in this repo, on the `rust-rewrite` branch.
+- Linux (X11 + Wayland) and Windows from the first milestone.
+- Wayland sessions run khala as a native Wayland client (global shortcut
+  via the desktop, as today). X11 is for real Xorg sessions only; XWayland
+  is not a target (see spike results).
+- Fuzzy scores may change: speed is the priority, match quality is welcome
+  but secondary. Match/no-match semantics stay the same.
+
+## Spike results (0.4, 2026-11-28, GNOME on Wayland, two monitors)
+
+- Native Wayland: works well. Focus, typing, transparency, resizing; no
+  flicker. Window placement is up to the compositor (Wayland can't position
+  windows; GNOME has no layer-shell).
+- Startup: ~45 ms to the first frame, ~60 ms to the second (warm cache).
+- X11 via XWayland: not usable with winit 0.30 / eframe 0.37.
+  - Positioning needs the primary monitor's desktop origin; egui only gives
+    the monitor size. Fixed via XRandR (x11rb), like the C++ backend.
+  - XIM: with `XMODIFIERS=@im=ibus` but no `ibus-x11` running, XCreateIC
+    blocks winit's event loop forever ("not responding"). Worked around by
+    setting `XMODIFIERS=@im=none` for our process on X11.
+  - Focus: winit's `_NET_ACTIVE_WINDOW` uses source indication 1 without a
+    timestamp, which GNOME rejects. Worked around by sending source 2.
+  - Unresolved: winit receives no XInput2 events at all under XWayland
+    (0 generic events while the server demonstrably sends XI2 FocusIn to the
+    window), so it never considers itself focused and drops key input.
+    Candidate for a winit bug report.
+- Not yet tested: real Xorg session, Windows.

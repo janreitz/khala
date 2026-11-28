@@ -1,0 +1,53 @@
+name: Rust
+
+on:
+  push:
+    branches: [ main, rust-rewrite ]
+    paths: [ 'rust/**', '.github/workflows/rust.yml' ]
+  pull_request:
+    paths: [ 'rust/**', '.github/workflows/rust.yml' ]
+
+defaults:
+  run:
+    working-directory: rust
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ ubuntu-latest, windows-latest ]
+    runs-on: ${{ matrix.os }}
+    name: Check (${{ matrix.os }})
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Install Linux dependencies
+      if: runner.os == 'Linux'
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y \
+          libxkbcommon-dev libxkbcommon-x11-dev \
+          libwayland-dev libxcb1-dev libx11-dev \
+          libgl1-mesa-dev pkg-config
+
+    - uses: dtolnay/rust-toolchain@stable
+      with:
+        components: clippy, rustfmt
+
+    - uses: Swatinem/rust-cache@v2
+      with:
+        workspaces: rust
+
+    - name: Format
+      run: cargo fmt --all --check
+
+    - name: Clippy
+      run: cargo clippy --workspace --all-targets -- -D warnings
+
+    - name: Test
+      run: cargo test --workspace

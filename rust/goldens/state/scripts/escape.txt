@@ -1,0 +1,3 @@
+Text:abc
+Key:Escape
+Key:Ctrl+Q

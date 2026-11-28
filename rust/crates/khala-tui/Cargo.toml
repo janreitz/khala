@@ -1,0 +1,12 @@
+[package]
+name = "khala-tui"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+khala-app = { version = "0.1.0", path = "../khala-app" }
+khala-core = { version = "0.1.0", path = "../khala-core" }
+
+[lints]
+workspace = true
