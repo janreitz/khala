@@ -5,6 +5,16 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+memchr = "2.8.3"
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+nucleo-matcher = "0.3.1"
+criterion = "0.7.0"
+proptest = "1.11.0"
+
+[[bench]]
+name = "fuzzy"
+harness = false
