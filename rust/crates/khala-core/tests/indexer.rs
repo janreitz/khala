@@ -22,8 +22,15 @@ impl TempDir {
         ));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
-        // Canonical, as the indexer reports canonical paths
-        Self(fs::canonicalize(&dir).unwrap())
+        // Canonical, as the indexer reports canonical paths: like the
+        // indexer, without the `\\?\` prefix Windows' canonicalize adds to
+        // drive paths
+        let canon = fs::canonicalize(&dir).unwrap();
+        let canon = match canon.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+            Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
+            _ => canon,
+        };
+        Self(canon)
     }
     fn path(&self) -> &Path {
         &self.0

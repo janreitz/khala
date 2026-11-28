@@ -118,7 +118,9 @@ fn scan_desktop_dirs(dirs: &[PathBuf]) -> Vec<ApplicationInfo> {
     apps
 }
 
-/// Application directories in priority order
+/// Application directories in priority order (XDG, so Unix only:
+/// `XDG_DATA_DIRS` is `:`-separated, which `split_paths` only does there)
+#[cfg(unix)]
 fn desktop_search_dirs(
     data_home: Option<PathBuf>,
     data_dirs: Option<std::ffi::OsString>,
@@ -402,6 +404,7 @@ mod tests {
         assert_eq!(names, ["User A", "System B"]);
     }
 
+    #[cfg(unix)]
     #[test]
     fn search_dirs_follow_xdg() {
         let dirs = desktop_search_dirs(
