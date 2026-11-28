@@ -84,6 +84,8 @@ int main()
                 "The hotkey may already be in use by another application");
             window.show();
         }
+    } else {
+        window.show();
     }
 
     const auto max_window_height = static_cast<unsigned int>(

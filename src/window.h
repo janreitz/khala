@@ -144,6 +144,20 @@ class PlatformWindow
     bool hotkey_registered = false;
     KeyCode hotkey_keycode = 0;  // X11 KeyCode
     unsigned int hotkey_modifiers = 0;
+
+    // Requested position; reapplied on every show, since the window manager
+    // may place a remapped window elsewhere.
+    int pos_x = 0;
+    int pos_y = 0;
+    // Server time of the latest user input, e.g. the hotkey press. The window
+    // manager uses it to decide whether an activation request is legitimate.
+    Time last_input_time = CurrentTime;
+    // Set by show(); the activation request is sent once the window manager
+    // has actually mapped the window (MapNotify), since it ignores requests
+    // for windows it doesn't manage yet.
+    bool activation_pending = false;
+    Atom wm_delete_window = None;
+    void request_activation();
 #elif defined(PLATFORM_WAYLAND)
     wl_display *display;
     wl_compositor *compositor;

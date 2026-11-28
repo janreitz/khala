@@ -205,33 +205,109 @@ PlatformWindow::PlatformWindow(ui::RelScreenCoord top_left,
     colormap = XCreateColormap(display, RootWindow(display, screen),
                                vinfo.visual, AllocNone);
 
+    pos_x = x;
+    pos_y = y;
+
+    // A regular, window-manager-managed window. An override-redirect window
+    // bypasses the window manager, which then also won't give it keyboard
+    // focus. Under XWayland the compositor owns focus, so XSetInputFocus alone
+    // can't take it from a Wayland client.
     XSetWindowAttributes attrs;
-    attrs.override_redirect = True;
     attrs.colormap = colormap;
     attrs.background_pixel = 0;
     attrs.border_pixel = 0;
     attrs.event_mask = ExposureMask | KeyPressMask | KeyReleaseMask |
                        ButtonPressMask | ButtonReleaseMask | PointerMotionMask |
-                       EnterWindowMask | LeaveWindowMask | FocusChangeMask;
+                       EnterWindowMask | LeaveWindowMask | FocusChangeMask |
+                       StructureNotifyMask;
 
-    window = XCreateWindow(display, RootWindow(display, screen), x, y, width,
-                           height, 0, vinfo.depth, InputOutput, vinfo.visual,
-                           CWOverrideRedirect | CWColormap | CWBackPixel |
-                               CWBorderPixel | CWEventMask,
-                           &attrs);
+    window = XCreateWindow(
+        display, RootWindow(display, screen), x, y, width, height, 0,
+        vinfo.depth, InputOutput, vinfo.visual,
+        CWColormap | CWBackPixel | CWBorderPixel | CWEventMask, &attrs);
+
+    XStoreName(display, window, "khala");
+    XClassHint class_hint{.res_name = const_cast<char *>("khala"),
+                          .res_class = const_cast<char *>("Khala")};
+    XSetClassHint(display, window, &class_hint);
+
+    // We take keyboard focus the normal way, via the window manager
+    XWMHints wm_hints{};
+    wm_hints.flags = InputHint | StateHint;
+    wm_hints.input = True;
+    wm_hints.initial_state = NormalState;
+    XSetWMHints(display, window, &wm_hints);
+
+    // Ask the window manager to keep our position and size
+    XSizeHints size_hints{};
+    size_hints.flags = USPosition | PPosition | PSize;
+    size_hints.x = x;
+    size_hints.y = y;
+    size_hints.width = static_cast<int>(width);
+    size_hints.height = static_cast<int>(height);
+    XSetWMNormalHints(display, window, &size_hints);
+
+    // Window manager close (e.g. Alt+F4) is delivered as a client message
+    // instead of killing the connection
+    wm_delete_window = XInternAtom(display, "WM_DELETE_WINDOW", False);
+    XSetWMProtocols(display, window, &wm_delete_window, 1);
 
     const Atom windowType = XInternAtom(display, "_NET_WM_WINDOW_TYPE", False);
     Atom dialogType = XInternAtom(display, "_NET_WM_WINDOW_TYPE_DIALOG", False);
     XChangeProperty(display, window, windowType, XA_ATOM, 32, PropModeReplace,
                     (unsigned char *)&dialogType, 1);
 
-    const Atom stateAtom = XInternAtom(display, "_NET_WM_STATE", False);
-    Atom stateAbove = XInternAtom(display, "_NET_WM_STATE_ABOVE", False);
-    XChangeProperty(display, window, stateAtom, XA_ATOM, 32, PropModeReplace,
-                    (unsigned char *)&stateAbove, 1);
+    // No title bar or borders
+    struct MotifWmHints {
+        unsigned long flags;
+        unsigned long functions;
+        unsigned long decorations;
+        long input_mode;
+        unsigned long status;
+    };
+    constexpr unsigned long MWM_HINTS_DECORATIONS = 1UL << 1;
+    MotifWmHints motif_hints{.flags = MWM_HINTS_DECORATIONS,
+                             .functions = 0,
+                             .decorations = 0,
+                             .input_mode = 0,
+                             .status = 0};
+    const Atom motifAtom = XInternAtom(display, "_MOTIF_WM_HINTS", False);
+    XChangeProperty(display, window, motifAtom, motifAtom, 32, PropModeReplace,
+                    reinterpret_cast<unsigned char *>(&motif_hints), 5);
 
-    XMapRaised(display, window);
-    XSetInputFocus(display, window, RevertToParent, CurrentTime);
+    // Initial state, read by the window manager when mapping
+    const Atom stateAtom = XInternAtom(display, "_NET_WM_STATE", False);
+    std::array<Atom, 3> states = {
+        XInternAtom(display, "_NET_WM_STATE_ABOVE", False),
+        XInternAtom(display, "_NET_WM_STATE_SKIP_TASKBAR", False),
+        XInternAtom(display, "_NET_WM_STATE_SKIP_PAGER", False),
+    };
+    XChangeProperty(display, window, stateAtom, XA_ATOM, 32, PropModeReplace,
+                    reinterpret_cast<unsigned char *>(states.data()),
+                    static_cast<int>(states.size()));
+
+    // Not mapped yet: the caller shows it, unless it starts in background
+    // mode. Mapping and immediately unmapping would briefly steal focus.
+    XFlush(display);
+}
+
+void PlatformWindow::request_activation()
+{
+    // _NET_ACTIVE_WINDOW with source indication 2 ("pager"): the request
+    // comes from a direct user action (the hotkey), so the window manager
+    // should honour it rather than apply focus-stealing prevention.
+    const ::Window root = DefaultRootWindow(display);
+    XEvent event{};
+    event.xclient.type = ClientMessage;
+    event.xclient.window = window;
+    event.xclient.message_type =
+        XInternAtom(display, "_NET_ACTIVE_WINDOW", False);
+    event.xclient.format = 32;
+    event.xclient.data.l[0] = 2;
+    event.xclient.data.l[1] = static_cast<long>(last_input_time);
+    event.xclient.data.l[2] = None;
+    XSendEvent(display, root, False,
+               SubstructureRedirectMask | SubstructureNotifyMask, &event);
     XFlush(display);
 }
 
@@ -368,10 +444,26 @@ std::vector<ui::UserInputEvent> PlatformWindow::get_input_events(bool blocking)
             if (event.xexpose.count == 0) {
                 // Expose events don't generate UI events
             }
+        } else if (event.type == MapNotify) {
+            if (activation_pending) {
+                activation_pending = false;
+                request_activation();
+            }
+        } else if (event.type == ClientMessage) {
+            if (event.xclient.message_type ==
+                    XInternAtom(display, "WM_PROTOCOLS", False) &&
+                static_cast<Atom>(event.xclient.data.l[0]) ==
+                    wm_delete_window) {
+                // Treat a window manager close like Escape: hide in
+                // background mode, quit otherwise
+                events.push_back(
+                    ui::KeyboardEvent{.key = ui::KeyCode::Escape,
+                                      .modifiers = ui::KeyModifier::NoModifier,
+                                      .character = std::nullopt});
+            }
         } else if (event.type == ButtonPress) {
-            // Regain focus when clicked
-            XSetInputFocus(display, event.xbutton.window, RevertToParent,
-                           CurrentTime);
+            // The window manager focuses us on click (we're a managed window)
+            last_input_time = event.xbutton.time;
 
             // Handle scroll wheel events (Button4 = scroll up, Button5 = scroll
             // down)
@@ -437,6 +529,8 @@ std::vector<ui::UserInputEvent> PlatformWindow::get_input_events(bool blocking)
         } else if (event.type == LeaveNotify) {
             events.push_back(ui::CursorLeaveEvent{});
         } else if (event.type == KeyPress) {
+            last_input_time = event.xkey.time;
+
             // Check if this is our registered global hotkey
             if (hotkey_registered) {
                 // Mask out NumLock (Mod2Mask) and CapsLock (LockMask) for
@@ -564,8 +658,14 @@ void PlatformWindow::commit_surface()
 
 void PlatformWindow::show()
 {
+    if (is_visible()) {
+        // Already mapped, e.g. shown but lost focus: just re-activate
+        request_activation();
+        return;
+    }
+    XMoveWindow(display, window, pos_x, pos_y);
+    activation_pending = true;
     XMapRaised(display, window);
-    XSetInputFocus(display, window, RevertToParent, CurrentTime);
     XFlush(display);
 }
 
