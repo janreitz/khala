@@ -122,6 +122,38 @@ Notes for Phase 3 from 2B:
   `AppOptions::startup_errors`; `max_visible_items` starts at 10 until the
   first `Input::Viewport`.
 
+- Phase 4: benchmarks done (below); user tested both frontends on GNOME
+  Wayland and switched the Super+K shortcut to khala-egui and tmux
+  `<prefix> f` to khala-tui (2026-11-28). Switch-over decision pending.
+
+Phase 4 parity benchmark (2026-11-28, 20 threads, warm page cache).
+`rust/tools/parity_bench.cpp` (`cmake --build build --target parity_bench`)
+vs `cargo run --release -p khala-core --example parity_bench -- ROOT 5 20`,
+compared with `rust/tools/parity_compare.py`. Same ignore list as the
+user's config (`/proc`, `.git`, `node_modules`, ...). 5 index runs, 20
+typing sessions of 28 keystrokes (typing, backspacing, three fresh
+queries), 40 results requested, time from request to complete update.
+
+| root `/` | C++ | Rust |
+|---|---:|---:|
+| index median | 1641 ms | 1015 ms |
+| entries | 3,396,775 | 3,323,006 (no symlink duplicates) |
+| keystroke p50 / p99 / max | 35 / 71 / 78 ms | 24 / 71 / 74 ms |
+| fresh query p50 | 36 ms | 31 ms |
+| refine/backspace p50 | 35 ms | 20 ms |
+| RSS at end / peak | 480 / 481 MiB | 424 / 467 MiB |
+
+| root `/usr` | C++ | Rust |
+|---|---:|---:|
+| index median | 386 ms | 241 ms |
+| keystroke p50 / p99 | 5.6 / 14.9 ms | 3.0 / 11.9 ms |
+| RSS at end / peak | 100 / 100 MiB | 60 / 65 MiB |
+
+The p99 on `/` is the 2nd-4th character of very unselective queries
+("co", "con": refining ~3M matches of "c"), 45-55 ms in both. Possible
+follow-up: cap refinement work when the base match set is huge, or rank
+the visible top first and count the rest after.
+
 Follow-ups from Phase 3:
 - `spawn_detached` uses null stdio, so terminal editors (`editor = vim`)
   can't work from khala-tui.

@@ -355,6 +355,23 @@ target_include_directories(golden_gen PRIVATE src)
 target_compile_definitions(golden_gen PRIVATE
     KHALA_INSTALL_DIR="${CMAKE_SOURCE_DIR}")
 
+# C++ half of the Phase 4 parity benchmark, see rust/tools/parity_bench.cpp.
+# Built on demand only: cmake --build build --target parity_bench
+add_executable(parity_bench EXCLUDE_FROM_ALL
+    rust/tools/parity_bench.cpp
+    src/fuzzy.cpp
+    src/indexer.cpp
+    src/logger.cpp
+    src/packed_strings.cpp
+    src/ranker.cpp
+    src/streamingindex.cpp
+    src/utility.cpp
+    ${PLATFORM_UTILITY_SOURCE}
+)
+target_include_directories(parity_bench PRIVATE src)
+target_compile_definitions(parity_bench PRIVATE
+    KHALA_INSTALL_DIR="${CMAKE_INSTALL_FULL_DATADIR}/khala")
+
 install(TARGETS khala DESTINATION bin)
 install(DIRECTORY commands/
         DESTINATION ${CMAKE_INSTALL_DATADIR}/khala/commands)
