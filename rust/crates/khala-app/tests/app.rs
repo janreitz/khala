@@ -1090,7 +1090,7 @@ fn kinds_limit_file_search_to_files_or_dirs() {
             .state()
             .items
             .iter()
-            .map(|i| i.title.rsplit('/').next().unwrap().to_owned())
+            .map(|i| i.title.rsplit(['/', '\\']).next().unwrap().to_owned())
             .collect();
         names.sort();
         names

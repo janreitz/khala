@@ -217,7 +217,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("pick_log.txt");
         for key in ["/here", "/there"] {
-            frecency::record_in_file(&path, key, frecency::now()).1.unwrap();
+            frecency::record_in_file(&path, key, frecency::now())
+                .1
+                .unwrap();
         }
         let picks = Picks::load(path).without_boost("/here".into());
         assert_eq!(picks.apply(|| "/here".into(), 1.0), 1.0);
