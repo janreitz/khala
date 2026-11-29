@@ -9,6 +9,9 @@
 //! first screenful shows right away, the rest is appended while the UI goes
 //! on, and a request for another path abandons the rest. The last few
 //! previews are cached, so moving back and forth is instant.
+//!
+//! Besides paths, the worker previews what the git lens lists (a change's
+//! diff, a commit, a branch's log): see [`Target`] and [`crate::git_lens`].
 
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -40,6 +43,33 @@ const BATCH: usize = 500;
 const TAB: &str = "    ";
 const CACHE_SIZE: usize = 32;
 const THEME: &str = "base16-ocean.dark";
+
+/// What to preview
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Target {
+    /// A file or directory
+    File(PathBuf),
+    /// Something the git lens lists
+    Git(crate::git_lens::GitTarget),
+}
+
+impl From<&Path> for Target {
+    fn from(path: &Path) -> Self {
+        Target::File(path.to_path_buf())
+    }
+}
+
+impl From<&PathBuf> for Target {
+    fn from(path: &PathBuf) -> Self {
+        Target::File(path.clone())
+    }
+}
+
+impl From<&Target> for Target {
+    fn from(target: &Target) -> Self {
+        target.clone()
+    }
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Preview {
@@ -103,6 +133,17 @@ pub fn start<'h>(path: &Path, highlighter: &'h Highlighter) -> Build<'h> {
         }
         Ok(meta) if !meta.is_file() => done(note("not a regular file")),
         Ok(meta) => file(path, meta.len(), highlighter),
+    }
+}
+
+/// Starts the preview of `target`
+pub fn start_target<'h>(target: &Target, highlighter: &'h Highlighter) -> Build<'h> {
+    match target {
+        Target::File(path) => start(path, highlighter),
+        Target::Git(git) => {
+            let (lines, truncated) = crate::git_lens::build(git);
+            Build::Done { lines, truncated }
+        }
     }
 }
 
@@ -253,7 +294,7 @@ fn cut(s: &str, max: usize) -> &str {
 
 /// Tabs expanded, line ends dropped, other control characters replaced so
 /// they can't mess up the terminal
-fn clean(s: &str) -> String {
+pub fn clean(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
         match c {
@@ -466,14 +507,14 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
 
 #[derive(Default)]
 struct Slots {
-    /// The path the UI wants; taken by the worker
-    wanted: Option<PathBuf>,
-    /// The last path asked for, so repeated requests are free
-    last_requested: Option<PathBuf>,
+    /// What the UI wants; taken by the worker
+    wanted: Option<Target>,
+    /// The last target asked for, so repeated requests are free
+    last_requested: Option<Target>,
     /// Most recent last. Shared with the UI, which only reads them.
-    cache: VecDeque<Arc<Preview>>,
+    cache: VecDeque<(Target, Arc<Preview>)>,
     /// What the worker is on
-    building: Option<PathBuf>,
+    building: Option<Target>,
     exit: bool,
 }
 
@@ -509,33 +550,37 @@ impl Previewer {
         Self { shared }
     }
 
-    /// Asks for the preview of `path`, unless it's cached or already asked for
-    pub fn request(&self, path: &Path) {
+    /// Asks for the preview of `target` (a path, or a [`Target`]), unless
+    /// it's cached or already asked for
+    pub fn request(&self, target: impl Into<Target>) {
+        let target = target.into();
         let mut slots = self.shared.lock();
-        if slots.last_requested.as_deref() == Some(path) {
+        if slots.last_requested.as_ref() == Some(&target) {
             return;
         }
-        slots.last_requested = Some(path.to_path_buf());
+        slots.last_requested = Some(target.clone());
         // An incomplete preview was abandoned for another path: build again
-        if slots.cache.iter().any(|p| p.path == path && p.complete)
-            || slots.building.as_deref() == Some(path)
+        if slots.cache.iter().any(|(t, p)| *t == target && p.complete)
+            || slots.building.as_ref() == Some(&target)
         {
             return;
         }
         // Replaces an older wish the worker hasn't started on
-        slots.wanted = Some(path.to_path_buf());
+        slots.wanted = Some(target);
         drop(slots);
         self.shared.wake.notify_one();
     }
 
-    /// The preview of `path`, as far as it's built
-    pub fn get(&self, path: &Path) -> Option<Arc<Preview>> {
+    /// The preview of `target` (a path, or a [`Target`]), as far as it's
+    /// built
+    pub fn get(&self, target: impl Into<Target>) -> Option<Arc<Preview>> {
+        let target = target.into();
         self.shared
             .lock()
             .cache
             .iter()
-            .find(|p| p.path == path)
-            .cloned()
+            .find(|(t, _)| *t == target)
+            .map(|(_, p)| Arc::clone(p))
     }
 }
 
@@ -549,15 +594,15 @@ impl Drop for Previewer {
 fn run(shared: &Shared, notify: impl Fn()) {
     let mut highlighter = None;
     loop {
-        let path = {
+        let target = {
             let mut slots = shared.lock();
             loop {
                 if slots.exit {
                     return;
                 }
-                if let Some(path) = slots.wanted.take() {
-                    slots.building = Some(path.clone());
-                    break path;
+                if let Some(target) = slots.wanted.take() {
+                    slots.building = Some(target.clone());
+                    break target;
                 }
                 slots = shared
                     .wake
@@ -566,9 +611,9 @@ fn run(shared: &Shared, notify: impl Fn()) {
             }
         };
         let highlighter = highlighter.get_or_insert_with(Highlighter::new);
-        match start(&path, highlighter) {
+        match start_target(&target, highlighter) {
             Build::Done { lines, truncated } => {
-                publish(shared, &path, lines, true, truncated, true);
+                publish(shared, &target, lines, true, truncated, true);
                 notify();
             }
             Build::Text(mut job) => {
@@ -576,7 +621,7 @@ fn run(shared: &Shared, notify: impl Fn()) {
                 loop {
                     let lines = job.batch(if first { FIRST_BATCH } else { BATCH });
                     let done = job.is_done();
-                    publish(shared, &path, lines, done, job.truncated, first);
+                    publish(shared, &target, lines, done, job.truncated, first);
                     notify();
                     first = false;
                     // Another path is wanted: leave this one incomplete
@@ -594,17 +639,17 @@ fn run(shared: &Shared, notify: impl Fn()) {
 /// to the one being built
 fn publish(
     shared: &Shared,
-    path: &Path,
+    target: &Target,
     lines: Vec<Line<'static>>,
     complete: bool,
     truncated: bool,
     replace: bool,
 ) {
     let mut slots = shared.lock();
-    let existing = slots.cache.iter().position(|p| p.path == path);
+    let existing = slots.cache.iter().position(|(t, _)| t == target);
     if !replace && let Some(i) = existing {
         // The UI holds its copy only while drawing, so this rarely clones
-        let preview = Arc::make_mut(&mut slots.cache[i]);
+        let preview = Arc::make_mut(&mut slots.cache[i].1);
         preview.lines.extend(lines);
         preview.complete = complete;
         preview.truncated = truncated;
@@ -616,12 +661,19 @@ fn publish(
     if slots.cache.len() >= CACHE_SIZE {
         slots.cache.pop_front();
     }
-    slots.cache.push_back(Arc::new(Preview {
-        path: path.to_path_buf(),
-        lines,
-        complete,
-        truncated,
-    }));
+    let path = match target {
+        Target::File(path) => path.clone(),
+        Target::Git(git) => git.root.clone(),
+    };
+    slots.cache.push_back((
+        target.clone(),
+        Arc::new(Preview {
+            path,
+            lines,
+            complete,
+            truncated,
+        }),
+    ));
 }
 
 #[cfg(test)]

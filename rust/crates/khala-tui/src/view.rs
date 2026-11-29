@@ -89,6 +89,7 @@ pub fn preview_target(state: &State) -> Option<&Path> {
         | AppMode::ContentSearch { .. }
         | AppMode::SymbolSearch { .. } => state.selected_item()?.path.as_deref(),
         AppMode::ContextMenu { selected_file, .. } => Some(selected_file),
+        // The lens previews diffs: see `git_lens::preview_target`
         _ => None,
     }
 }
@@ -116,7 +117,8 @@ impl ViewOptions {
         Layout::with_preview(
             area,
             self.prompt_top,
-            self.preview && preview_target(state).is_some(),
+            self.preview
+                && (preview_target(state).is_some() || crate::git_lens::has_preview(state)),
         )
     }
 }
@@ -192,6 +194,7 @@ pub fn key_hints(state: &State, options: ViewOptions) -> Hints {
         AppMode::AppSearch { .. } | AppMode::CommandSearch { .. } => {
             (vec![("\u{23ce}", "run")], vec![])
         }
+        AppMode::GitLens { .. } => crate::git_lens::key_hints(state, options.emit),
         AppMode::Error => (vec![("any key", "dismiss")], vec![]),
     };
     Hints { actions, view }
@@ -271,9 +274,21 @@ pub fn help_sections(options: ViewOptions) -> Vec<(&'static str, Vec<Hint>)> {
                     "  its previous/next match in the preview",
                 ),
                 ("ctrl+g", "  one row per file / per match"),
+                ("esc, ctrl+c", "quit"),
+            ],
+        ),
+        (
+            "Code",
+            vec![
                 (":", "definitions (functions, types...), with ctags"),
                 ("ctrl+u", "  the selected one's usages, as a # search"),
-                ("esc, ctrl+c", "quit"),
+                ("@", "git lens: changes, commits, branches (experimental)"),
+                (
+                    "alt+\u{2191}\u{2193}",
+                    "  the previous/next hunk in the preview",
+                ),
+                ("ctrl+d", "  the diff or the file"),
+                ("ctrl+s", "  stage/unstage the change"),
             ],
         ),
     ]
@@ -288,29 +303,67 @@ fn draw_help(buf: &mut Buffer, area: Rect, options: ViewOptions) {
         .flat_map(|(_, hints)| hints.iter().map(|(k, _)| k.width()))
         .max()
         .unwrap_or(0);
-    let mut lines = Vec::new();
-    for (i, (title, hints)) in sections.iter().enumerate() {
-        if i > 0 {
-            lines.push(Line::default());
+    // Each section's lines, so they can be stacked in one column or, when
+    // that's taller than the screen, split into two side by side
+    let blocks: Vec<Vec<Line>> = sections
+        .iter()
+        .map(|(title, hints)| {
+            let mut lines = vec![Line::styled(
+                *title,
+                Style::new().add_modifier(Modifier::BOLD),
+            )];
+            lines.extend(hints.iter().map(|(key, label)| {
+                Line::from(vec![
+                    Span::styled(
+                        format!("  {key:<key_width$}  "),
+                        Style::new().fg(Color::Blue),
+                    ),
+                    Span::raw(*label),
+                ])
+            }));
+            lines
+        })
+        .collect();
+    let stack = |blocks: &[Vec<Line<'static>>]| -> Vec<Line<'static>> {
+        let mut lines = Vec::new();
+        for (i, block) in blocks.iter().enumerate() {
+            if i > 0 {
+                lines.push(Line::default());
+            }
+            lines.extend(block.iter().cloned());
         }
-        lines.push(Line::styled(
-            *title,
-            Style::new().add_modifier(Modifier::BOLD),
-        ));
-        for (key, label) in hints {
-            lines.push(Line::from(vec![
-                Span::styled(
-                    format!("  {key:<key_width$}  "),
-                    Style::new().fg(Color::Blue),
-                ),
-                Span::raw(*label),
-            ]));
+        lines
+    };
+    let widest = |lines: &[Line]| lines.iter().map(Line::width).max().unwrap_or(0) as u16;
+    let one = stack(&blocks);
+    const GAP: u16 = 3;
+    let columns = if one.len() as u16 + 2 > area.height && blocks.len() > 1 {
+        // The split that makes the taller column shortest
+        let heights: Vec<usize> = blocks.iter().map(|b| b.len() + 1).collect();
+        let total: usize = heights.iter().sum();
+        let split = (1..blocks.len())
+            .min_by_key(|&k| {
+                let left: usize = heights[..k].iter().sum();
+                left.max(total - left)
+            })
+            .unwrap_or(1);
+        let (left, right) = (stack(&blocks[..split]), stack(&blocks[split..]));
+        if widest(&left) + GAP + widest(&right) + 4 <= area.width {
+            vec![left, right]
+        } else {
+            // Too narrow for two: one column without the blank lines between
+            // sections (the bold titles still separate them)
+            vec![blocks.concat()]
         }
-    }
-    let content_width = lines.iter().map(Line::width).max().unwrap_or(0) as u16;
+    } else {
+        vec![one]
+    };
+    let content_width =
+        columns.iter().map(|c| widest(c)).sum::<u16>() + GAP * (columns.len() as u16 - 1);
+    let content_height = columns.iter().map(Vec::len).max().unwrap_or(0) as u16;
     // Borders and a column of padding on each side
     let width = (content_width + 4).min(area.width);
-    let height = (lines.len() as u16 + 2).min(area.height);
+    let height = (content_height + 2).min(area.height);
     let rect = Rect::new(
         area.x + (area.width - width) / 2,
         area.y + (area.height - height) / 2,
@@ -324,13 +377,13 @@ fn draw_help(buf: &mut Buffer, area: Rect, options: ViewOptions) {
         .title_bottom(Line::from(" any key closes ").right_aligned());
     let inner = block.inner(rect);
     block.render(rect, buf);
-    for (i, line) in lines.iter().take(usize::from(inner.height)).enumerate() {
-        buf.set_line(
-            inner.x + 1,
-            inner.y + i as u16,
-            line,
-            inner.width.saturating_sub(1),
-        );
+    let mut x = inner.x + 1;
+    let right = inner.x + inner.width;
+    for column in &columns {
+        for (i, line) in column.iter().take(usize::from(inner.height)).enumerate() {
+            buf.set_line(x, inner.y + i as u16, line, right.saturating_sub(x));
+        }
+        x = x.saturating_add(widest(column) + GAP).min(right);
     }
 }
 
@@ -823,6 +876,7 @@ pub fn status_line(state: &State) -> Line<'static> {
         AppMode::AppSearch { .. } | AppMode::CommandSearch { .. } => {
             Line::styled(format!("{}", state.items.len()), dim)
         }
+        AppMode::GitLens { .. } => crate::git_lens::status_line(state),
         AppMode::Error => Line::default(),
     }
 }
@@ -1016,10 +1070,15 @@ fn draw(
         let symbol_row = matches!(state.mode, AppMode::SymbolSearch { .. })
             .then(|| state.symbol_rows.get(index))
             .flatten();
+        let git_row = matches!(state.mode, AppMode::GitLens { .. })
+            .then(|| state.git_rows.get(index))
+            .flatten();
         let line = if let Some(row) = grep_row {
             grep_row_line(row, list_width, selected, &hint, options.group_matches)
         } else if let Some(row) = symbol_row {
             crate::symbol_view::symbol_row_line(row, query, list_width, selected, &hint)
+        } else if let Some(row) = git_row {
+            crate::git_lens::row_line(row, query, list_width, selected, &hint)
         } else {
             item_line(
                 item,
@@ -1045,7 +1104,7 @@ fn draw(
             pane,
             preview,
             options.preview_scroll,
-            selected_hits(state),
+            &crate::git_lens::preview_hits(state, preview),
             options.preview_hit,
             &hints.view,
         );
@@ -1299,6 +1358,7 @@ mod tests {
             "pgup/pgdn",
             "ctrl+1..0",
             "esc, ctrl+c",
+            "ctrl+s",
         ] {
             assert!(all.contains(key), "{key} missing:\n{all}");
         }

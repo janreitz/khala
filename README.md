@@ -8,6 +8,7 @@ A lightweight application launcher and file finder for Linux (X11 and Wayland) a
 - **App search**: Prefix with `!` to search for applications only
 - **Command mode**: Prefix with `>` to access utility commands
 - **Symbol search** (Rust TUI, `khala-tui`): Prefix with `:` to search definitions (functions, types, constants, fields...) below the search roots. Needs [universal-ctags](https://github.com/universal-ctags/ctags) (`apt install universal-ctags`, `dnf install ctags`); the symbols are indexed once per session when `:` is first typed. `ctrl+e` (with `--emit`) edits at the definition, `ctrl+u` searches its usages with `#`.
+- **Git lens** (experimental, terminal frontend `khala-tui` only): Prefix with `@` to list the changed files, recent commits and branches of the repository you're in, with the diff in the preview. Enter opens a changed file (with `--emit`: inserts its path, Ctrl+E edits it at the hunk shown); on a commit it copies or inserts the hash, on a branch it copies the name or (with `--emit`) runs `git switch`. Ctrl+S stages/unstages a change. Needs `git` on the PATH.
 - **Custom commands**: Define your own utility commands and file actions
 - **Responsive design**: Scales with your screen size
 

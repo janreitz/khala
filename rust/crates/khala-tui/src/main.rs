@@ -8,6 +8,7 @@
 //! zle widget in `shell/khala.zsh` gets it into the command line.
 
 mod emit;
+mod git_lens;
 mod input;
 mod preview;
 mod symbol_view;
@@ -15,10 +16,10 @@ mod view;
 
 use emit::{OutputMode, Pick};
 use input::{ListKey, PreviewScroll};
-use khala_app::{App, AppOptions, FrontendRequest, Input};
+use khala_app::{App, AppMode, AppOptions, FrontendRequest, Input};
 use khala_core::config::{Config, load_config};
 use khala_core::keys::{Key, KeyCombo, Modifiers};
-use preview::{Preview, Previewer};
+use preview::{Preview, Previewer, Target};
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use ratatui::crossterm::event::{
@@ -35,7 +36,7 @@ use ratatui::layout::Rect;
 use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::{self, IsTerminal, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -57,9 +58,10 @@ Usage: khala-tui [--bottom] [--config PATH] [--root DIR]... [--emit | --print]
   --print         print the chosen path on stdout instead of opening it
   -h, --help      show this help
 
-Lists the files below the roots, then type to search them, `#` for file
-contents, `:` for symbols (needs universal-ctags), `>` for utility actions,
-`!` for applications.
+Lists the files below the roots, then type to search them, `>` for utility
+actions, `!` for applications, `#` for file contents, `:` for symbols
+(needs universal-ctags), `@` for the git lens (experimental) of the
+repository the (only) root or the current directory is in.
 Enter runs, Tab/Right opens the actions of a file, Esc or Ctrl+C quits.
 With --emit/--print the exit status is 0 if something was picked, else 130.";
 
@@ -288,11 +290,15 @@ fn run(
         group_matches: app.group_matches(),
     };
     // Which row the current match refers to: another row starts at its first
-    let mut hit_row: Option<(PathBuf, usize)> = None;
+    let mut hit_row: Option<(Target, usize)> = None;
     let group_toggle = KeyCombo::new(Key::Letter('g'), Modifiers::CTRL);
     // What the scroll position refers to: a new selection starts at the top
     // (and a content match's line, which it opens at)
-    let mut scrolled: Option<(PathBuf, Option<u64>)> = None;
+    let mut scrolled: Option<(Target, Option<u64>)> = None;
+    // The git lens shows a change's file instead of its diff (Ctrl+D)
+    let mut git_file = false;
+    let git_file_toggle = KeyCombo::new(Key::Letter('d'), Modifiers::CTRL);
+    let stage_toggle = KeyCombo::new(Key::Letter('s'), Modifiers::CTRL);
     let preview_toggle = KeyCombo::new(Key::Letter('p'), Modifiers::CTRL);
     let paths_toggle = KeyCombo::new(Key::Letter('r'), Modifiers::CTRL);
     let details_toggle = KeyCombo::new(Key::Letter('l'), Modifiers::CTRL);
@@ -312,21 +318,21 @@ fn run(
     loop {
         let target = options
             .preview
-            .then(|| view::preview_target(app.state()))
-            .flatten()
-            .map(Path::to_path_buf);
-        if let Some(path) = &target {
-            previewer.request(path);
+            .then(|| preview_target(app.state(), git_file))
+            .flatten();
+        if let Some(target) = &target {
+            previewer.request(target);
         }
-        let row = target.clone().map(|path| (path, app.state().selected));
+        let preview = target.as_ref().and_then(|target| previewer.get(target));
+        let row = target.clone().map(|target| (target, app.state().selected));
         if row != hit_row {
             options.preview_hit = 0;
             hit_row = row;
         }
-        let line = view::selected_hits(app.state())
+        let line = git_lens::preview_hits(app.state(), preview.as_deref())
             .get(options.preview_hit)
             .map(|hit| hit.line);
-        let shown = target.clone().map(|path| (path, line));
+        let shown = target.clone().map(|target| (target, line));
         if shown != scrolled {
             // A match opens a third down the pane, the line marked
             let rows = options
@@ -337,7 +343,6 @@ fn run(
             options.preview_scroll = index.map_or(0, |i| i.saturating_sub(rows / 3));
             scrolled = shown;
         }
-        let preview = target.and_then(|path| previewer.get(&path));
         terminal.draw(|frame| view::render(frame, app, options, preview.as_deref()))?;
 
         // Block for one message, then take everything that's already queued
@@ -376,7 +381,7 @@ fn run(
                         && matches!(key.code, KeyCode::Up | KeyCode::Down)
                         && key.kind != KeyEventKind::Release
                     {
-                        let n = view::selected_hits(app.state()).len();
+                        let n = git_lens::preview_hits(app.state(), preview.as_deref()).len();
                         if n > 0 {
                             let step = if key.code == KeyCode::Down { 1 } else { n - 1 };
                             options.preview_hit = (options.preview_hit + step) % n;
@@ -393,6 +398,16 @@ fn run(
                     let Some(input) = input::translate_key(key) else {
                         continue;
                     };
+                    if matches!(app.state().mode, AppMode::GitLens { .. }) {
+                        if input == Input::Key(git_file_toggle) {
+                            git_file = !git_file;
+                            continue;
+                        }
+                        if input == Input::Key(stage_toggle) {
+                            app.git_toggle_stage();
+                            continue;
+                        }
+                    }
                     if input == Input::Key(preview_toggle) {
                         options.preview = !options.preview;
                         continue;
@@ -465,6 +480,13 @@ fn run(
                 {
                     // Edit at the match shown, not the row's first
                     let pick = match pick {
+                        // A change in the git lens: at the hunk shown
+                        Pick::Edit(path, None)
+                            if matches!(app.state().mode, AppMode::GitLens { .. }) =>
+                        {
+                            let line = git_lens::edit_line(preview.as_deref(), options.preview_hit);
+                            Pick::Edit(path, line)
+                        }
                         Pick::Edit(path, Some(_)) => {
                             let line = view::selected_hits(app.state())
                                 .get(options.preview_hit)
@@ -528,6 +550,13 @@ fn main() {
             empty_query_lists_all: true,
             relative_paths: true,
             group_matches: true,
+            // The repository of the one root (the shell widget's $PWD),
+            // else of the current directory
+            git_dir: args
+                .roots
+                .first()
+                .filter(|_| args.roots.len() == 1)
+                .cloned(),
             ..AppOptions::default()
         },
         notify,
@@ -596,6 +625,15 @@ fn main() {
         Ok(None) if args.output != OutputMode::Run => std::process::exit(130),
         Ok(None) => {}
     }
+}
+
+/// What the preview shows: in the git lens, a diff, commit or branch log;
+/// elsewhere the selected path
+fn preview_target(state: &khala_app::State, git_file: bool) -> Option<Target> {
+    if matches!(state.mode, AppMode::GitLens { .. }) {
+        return git_lens::preview_target(state, git_file);
+    }
+    view::preview_target(state).map(Target::from)
 }
 
 /// `--root` directories as absolute paths, so results are absolute too.

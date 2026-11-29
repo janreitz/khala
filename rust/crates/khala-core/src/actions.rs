@@ -33,6 +33,8 @@ pub enum Command {
     RemoveFileRecursive(PathBuf),
     CopyPathToClipboard(PathBuf),
     CopyContentToClipboard(PathBuf),
+    /// Copies this text (a commit hash, a branch name)
+    CopyText(String),
     ReloadIndex,
     CopyIsoTimestamp,
     CopyUnixTimestamp,
@@ -299,6 +301,7 @@ pub fn process_command(command: &Command, config: &Config) -> Result<Option<Effe
                 .map_err(|e| format!("Could not read file: {}: {e}", path.display()))?;
             platform::copy_to_clipboard(&String::from_utf8_lossy(&bytes))?
         }
+        Command::CopyText(text) => platform::copy_to_clipboard(text)?,
         Command::ReloadIndex => return Ok(Some(Effect::ReloadIndex)),
         Command::CopyIsoTimestamp => platform::copy_to_clipboard(&iso_timestamp(unix_now()))?,
         Command::CopyUnixTimestamp => platform::copy_to_clipboard(&unix_now().to_string())?,
