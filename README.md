@@ -7,6 +7,7 @@ A lightweight application launcher and file finder for Linux (X11 and Wayland) a
 - **File search**: Default mode - search for files and directories
 - **App search**: Prefix with `!` to search for applications only
 - **Command mode**: Prefix with `>` to access utility commands
+- **Symbol search** (Rust TUI, `khala-tui`): Prefix with `:` to search definitions (functions, types, constants, fields...) below the search roots. Needs [universal-ctags](https://github.com/universal-ctags/ctags) (`apt install universal-ctags`, `dnf install ctags`); the symbols are indexed once per session when `:` is first typed. `ctrl+e` (with `--emit`) edits at the definition, `ctrl+u` searches its usages with `#`.
 - **Custom commands**: Define your own utility commands and file actions
 - **Responsive design**: Scales with your screen size
 

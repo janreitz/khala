@@ -33,6 +33,7 @@ pub mod files;
 pub mod input;
 pub mod layout;
 pub mod state;
+pub mod symbols;
 pub mod update;
 
 pub use input::{Input, MouseButton, ScrollDirection};
@@ -49,6 +50,7 @@ use khala_core::indexer::{ScanOptions, scan_streaming};
 use khala_core::platform::history_path;
 use khala_core::ranker::{Notify, RankerOptions, ResultUpdate, StreamingRanker, rank_top_n};
 use khala_core::slot::LastWriterWins;
+use khala_core::symbols::{SymbolIndex, usages_regex};
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -124,6 +126,11 @@ pub struct App {
     items_are_files: bool,
     relative_paths: bool,
     group_matches: bool,
+    /// Symbols for `:` search: indexed by ctags on first use, then kept for
+    /// the session (until the file index is reloaded)
+    symbols: Option<SymbolIndex>,
+    /// Wakes the frontend; the symbol index gets a copy when it starts
+    notify: Notify,
 }
 
 fn start_indexer(
@@ -178,7 +185,7 @@ impl App {
         let ranker = StreamingRanker::with_options(
             Arc::clone(&index),
             Arc::clone(&results),
-            notify,
+            Arc::clone(&notify),
             RankerOptions {
                 empty_query_lists_all: options.empty_query_lists_all,
             },
@@ -205,6 +212,8 @@ impl App {
             items_are_files: false,
             relative_paths: options.relative_paths,
             group_matches: options.group_matches,
+            symbols: None,
+            notify,
         }
     }
 
@@ -262,6 +271,55 @@ impl App {
             self.state.items = files::convert_file_results(&update.results, &self.path_roots());
         }
         self.refresh_grep_items();
+        self.refresh_symbol_items();
+    }
+
+    /// Ranks the symbols found so far for the current `:` query
+    fn refresh_symbol_items(&mut self) {
+        let AppMode::SymbolSearch { query } = &self.state.mode else {
+            return;
+        };
+        let Some(index) = &self.symbols else {
+            return;
+        };
+        if let Some(error) = self
+            .state
+            .last_symbol_status
+            .as_ref()
+            .and_then(|s| s.error.as_deref())
+        {
+            self.state.items = vec![symbols::error_item(error)];
+            self.state.symbol_rows.clear();
+            self.state.symbol_matches = 0;
+            return;
+        }
+        let found = index.symbols();
+        let (order, total) = khala_core::symbols::rank(&found, query, symbols::MAX_ROWS);
+        let (items, rows) = symbols::convert_symbols(&found, &order, &self.path_roots());
+        drop(found);
+        self.state.items = items;
+        self.state.symbol_rows = rows;
+        self.state.symbol_matches = total;
+        if self.state.selected >= self.state.items.len() {
+            self.state.selected = 0;
+            self.state.visible_offset = 0;
+        }
+    }
+
+    /// Symbol search: switches to content search for the selected symbol's
+    /// name as a whole word (its usages). Returns whether it did.
+    pub fn search_usages(&mut self) -> bool {
+        if !matches!(self.state.mode, AppMode::SymbolSearch { .. }) {
+            return false;
+        }
+        let Some(row) = self.state.symbol_rows.get(self.state.selected) else {
+            return false;
+        };
+        self.state.input = format!("#{}", usages_regex(&row.name));
+        self.state.cursor = self.state.input.len();
+        self.state.history_navigation = None;
+        self.on_input_changed();
+        true
     }
 
     pub fn handle(&mut self, input: Input) -> Vec<FrontendRequest> {
@@ -384,6 +442,21 @@ impl App {
             self.state.last_grep_update = None;
             self.state.grep_rows.clear();
         }
+        if let Some(query) = input.strip_prefix(':') {
+            self.ranker.pause();
+            self.state.mode = AppMode::SymbolSearch {
+                query: query.to_owned(),
+            };
+            if self.symbols.is_none() {
+                let roots: Vec<PathBuf> = self.index_roots.iter().cloned().collect();
+                self.symbols = Some(SymbolIndex::start(&roots, Arc::clone(&self.notify)));
+                self.state.last_symbol_status = None;
+            }
+            self.refresh_symbol_items();
+            self.items_are_files = false;
+            return;
+        }
+        self.state.symbol_rows.clear();
         if let Some(query) = input.strip_prefix('>') {
             self.ranker.pause();
             self.state.mode = AppMode::CommandSearch {
@@ -455,6 +528,9 @@ impl App {
         self.state.items.clear();
         self.state.last_file_update = None;
         self.indexer = Some(start_indexer(&self.config, &self.index_roots, &self.index));
+        // Symbols are indexed again on the next `:`
+        self.symbols = None;
+        self.state.last_symbol_status = None;
         self.ranker
             .update_request(self.file_query.clone(), self.required_count());
     }
@@ -463,7 +539,7 @@ impl App {
     /// applies them to the state. Returns whether the state changed (the
     /// frontend should redraw).
     pub fn poll_results(&mut self) -> bool {
-        let grep_changed = self.poll_grep();
+        let grep_changed = self.poll_grep() | self.poll_symbols();
         let Some(update) = self.results.take() else {
             return grep_changed;
         };
@@ -474,6 +550,20 @@ impl App {
         self.state.items = files::convert_file_results(&update.results, &self.path_roots());
         self.state.last_file_update = Some(update);
         self.items_are_files = true;
+        true
+    }
+
+    /// Takes the latest symbol indexing status and ranks what's there so far
+    fn poll_symbols(&mut self) -> bool {
+        let Some(status) = self.symbols.as_ref().and_then(SymbolIndex::take_status) else {
+            return false;
+        };
+        self.state.last_symbol_status = Some(status);
+        if !matches!(self.state.mode, AppMode::SymbolSearch { .. }) {
+            // The status line may still show it
+            return false;
+        }
+        self.refresh_symbol_items();
         true
     }
 
@@ -541,7 +631,8 @@ impl App {
         match &self.state.mode {
             AppMode::FileSearch { query }
             | AppMode::AppSearch { query }
-            | AppMode::CommandSearch { query } => Some(fuzzy::lowercase_query(query)),
+            | AppMode::CommandSearch { query }
+            | AppMode::SymbolSearch { query } => Some(fuzzy::lowercase_query(query)),
             // A regex, not a fuzzy query: the preview marks the line instead
             AppMode::ContentSearch { .. } | AppMode::ContextMenu { .. } | AppMode::Error => None,
         }

@@ -673,3 +673,58 @@ fn hash_prefix_searches_contents_with_rg() {
     });
     f.app.shutdown();
 }
+
+#[test]
+fn colon_prefix_searches_symbols_with_ctags() {
+    let mut f = fixture(false, false, &["notes.txt"], vec![]);
+    std::fs::write(
+        f.root().join("code.rs"),
+        "pub struct Zqwidget {\n    size: u32,\n}\n\npub fn zqwidget_new() {}\n",
+    )
+    .unwrap();
+    f.app.set_relative_paths(true);
+    type_text(&mut f.app, ":zqwidget");
+    assert!(matches!(f.app.state().mode, AppMode::SymbolSearch { .. }));
+    f.wait_until(|app| {
+        app.state()
+            .last_symbol_status
+            .as_ref()
+            .is_some_and(|s| s.done)
+    });
+    let status = f.app.state().last_symbol_status.clone().unwrap();
+    if let Some(error) = status.error {
+        // No universal-ctags here: the error says how to get it
+        eprintln!("universal-ctags not usable, only checking the error: {error}");
+        assert!(error.contains("universal-ctags"), "{error}");
+        assert!(f.app.state().items[0].title.contains("universal-ctags"));
+        assert!(f.app.state().symbol_rows.is_empty());
+        f.app.shutdown();
+        return;
+    }
+    let rows = &f.app.state().symbol_rows;
+    let names: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
+    assert_eq!(names, ["Zqwidget", "zqwidget_new"]);
+    assert_eq!((rows[0].shown.as_str(), rows[0].hit.line), ("code.rs", 1));
+    assert_eq!(
+        f.app.state().items[1].command,
+        Command::OpenFileAt {
+            path: f.root().join("code.rs"),
+            line: 5
+        }
+    );
+
+    // ctrl+u's job: content search for the name as a word
+    assert!(f.app.search_usages());
+    assert_eq!(f.app.state().input, r"#\bZqwidget\b");
+    assert!(matches!(f.app.state().mode, AppMode::ContentSearch { .. }));
+    assert!(f.app.state().symbol_rows.is_empty());
+
+    // Back to symbols: the index is kept, ranked at once
+    f.app.handle(key(Key::Home));
+    for _ in 0..r"#\bZqwidget\b".len() {
+        f.app.handle(key(Key::Delete));
+    }
+    type_text(&mut f.app, ":zqwidget_");
+    assert_eq!(f.app.state().symbol_rows.len(), 1);
+    f.app.shutdown();
+}

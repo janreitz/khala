@@ -50,7 +50,7 @@ pub enum Pick {
 pub fn pick_for(input: &Input, state: &State) -> Option<Pick> {
     if !matches!(
         state.mode,
-        AppMode::FileSearch { .. } | AppMode::ContentSearch { .. }
+        AppMode::FileSearch { .. } | AppMode::ContentSearch { .. } | AppMode::SymbolSearch { .. }
     ) {
         return None;
     }

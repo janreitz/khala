@@ -154,6 +154,15 @@ The p99 on `/` is the 2nd-4th character of very unselective queries
 follow-up: cap refinement work when the base match set is huge, or rank
 the visible top first and count the rest after.
 
+Symbol search (`:` prefix, `khala_core::symbols`): universal-ctags runs
+once per session on a background thread, fed by `rg --files` (so
+.gitignore applies; `target/`, `node_modules/`, `.git` always excluded),
+JSON tags into an in-memory list (capped at 500k), ranked with the fuzzy
+scorer on each keystroke (exact > prefix > fuzzy, functions/types before
+constants before fields). Follow-ups: no on-disk cache; ranking runs on the
+UI thread (fine up to ~100k symbols); not yet run against a real ctags by an
+agent (none installed on the dev machine), only against JSON samples.
+
 Follow-ups from Phase 3:
 - `spawn_detached` uses null stdio, so terminal editors (`editor = vim`)
   can't work from khala-tui.

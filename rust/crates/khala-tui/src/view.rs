@@ -25,8 +25,8 @@ use std::path::Path;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 const PROMPT: &str = "> ";
-const MARKER_WIDTH: u16 = 2;
-const SELECTED_BG: Color = Color::Indexed(238);
+pub(crate) const MARKER_WIDTH: u16 = 2;
+pub(crate) const SELECTED_BG: Color = Color::Indexed(238);
 const ELLIPSIS: char = '\u{2026}';
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,9 +85,9 @@ pub fn max_preview_scroll(preview: &Preview, pane: Rect) -> usize {
 /// What to preview: the selected file or directory, also in its actions
 pub fn preview_target(state: &State) -> Option<&Path> {
     match &state.mode {
-        AppMode::FileSearch { .. } | AppMode::ContentSearch { .. } => {
-            state.selected_item()?.path.as_deref()
-        }
+        AppMode::FileSearch { .. }
+        | AppMode::ContentSearch { .. }
+        | AppMode::SymbolSearch { .. } => state.selected_item()?.path.as_deref(),
         AppMode::ContextMenu { selected_file, .. } => Some(selected_file),
         _ => None,
     }
@@ -100,6 +100,11 @@ pub fn selected_hits(state: &State) -> &[GrepMatch] {
             .grep_rows
             .get(state.selected)
             .map_or(&[], |row| &row.hits[..]),
+        // A definition is shown like a single match
+        AppMode::SymbolSearch { .. } => state
+            .symbol_rows
+            .get(state.selected)
+            .map_or(&[], |row| std::slice::from_ref(&row.hit)),
         _ => &[],
     }
 }
@@ -167,6 +172,18 @@ pub fn key_hints(state: &State, options: ViewOptions) -> Hints {
         AppMode::ContentSearch { .. } => (
             vec![("\u{23ce}", "open")],
             vec![hits, group, preview, paths],
+        ),
+        AppMode::SymbolSearch { .. } if options.emit => (
+            vec![
+                ("\u{23ce}", "insert"),
+                ("ctrl+e", "edit at line"),
+                ("ctrl+u", "usages"),
+            ],
+            vec![preview, paths],
+        ),
+        AppMode::SymbolSearch { .. } => (
+            vec![("\u{23ce}", "open"), ("ctrl+u", "usages")],
+            vec![preview, paths],
         ),
         AppMode::ContextMenu { .. } => (
             vec![("\u{23ce}", "run"), ("\u{2190}", "back")],
@@ -254,6 +271,8 @@ pub fn help_sections(options: ViewOptions) -> Vec<(&'static str, Vec<Hint>)> {
                     "  its previous/next match in the preview",
                 ),
                 ("ctrl+g", "  one row per file / per match"),
+                (":", "definitions (functions, types...), with ctags"),
+                ("ctrl+u", "  the selected one's usages, as a # search"),
                 ("esc, ctrl+c", "quit"),
             ],
         ),
@@ -459,7 +478,7 @@ pub fn highlight_cells(text: &str, positions: &[usize]) -> Vec<Cell> {
         .collect()
 }
 
-fn cells_width(cells: &[Cell]) -> usize {
+pub(crate) fn cells_width(cells: &[Cell]) -> usize {
     cells.iter().map(|(c, _)| c.width().unwrap_or(0)).sum()
 }
 
@@ -522,11 +541,11 @@ pub fn prompt_window(input: &str, cursor: usize, avail: usize) -> (&str, usize) 
     (&input[start..], input[start..cursor].width())
 }
 
-fn match_style() -> Style {
+pub(crate) fn match_style() -> Style {
     Style::new().fg(Color::Green).add_modifier(Modifier::BOLD)
 }
 
-fn description_style(selected: bool) -> Style {
+pub(crate) fn description_style(selected: bool) -> Style {
     Style::new().fg(if selected {
         Color::Gray
     } else {
@@ -735,7 +754,7 @@ fn placeholder(state: &State) -> String {
         .as_ref()
         .map_or(0, |update| update.total_files);
     format!(
-        "Search {} files... (# contents, > utility actions, ! applications)",
+        "Search {} files... (# contents, : symbols, > utility actions, ! applications)",
         format_file_count(files)
     )
 }
@@ -800,11 +819,45 @@ pub fn status_line(state: &State) -> Line<'static> {
                 Span::styled(format!(" {}{more}", update.matches.len()), dim),
             ])
         }
+        AppMode::SymbolSearch { .. } => symbol_status_line(state),
         AppMode::AppSearch { .. } | AppMode::CommandSearch { .. } => {
             Line::styled(format!("{}", state.items.len()), dim)
         }
         AppMode::Error => Line::default(),
     }
+}
+
+/// While ctags runs, how many symbols it found so far; then how many match
+fn symbol_status_line(state: &State) -> Line<'static> {
+    let dim = Style::new().fg(Color::DarkGray);
+    let running = Style::new().fg(Color::Yellow);
+    let Some(status) = &state.last_symbol_status else {
+        return Line::from(vec![
+            Span::styled("\u{27f3}", running),
+            Span::styled(" indexing symbols\u{2026}", dim),
+        ]);
+    };
+    if status.error.is_some() {
+        return Line::styled("\u{2717} ctags", Style::new().fg(Color::Red));
+    }
+    let total = format_file_count(status.count);
+    if !status.done {
+        return Line::from(vec![
+            Span::styled("\u{27f3}", running),
+            Span::styled(format!(" indexing symbols\u{2026} {total}"), dim),
+        ]);
+    }
+    let more = if status.capped { "+" } else { "" };
+    Line::from(vec![
+        Span::styled("\u{2713}", Style::new().fg(Color::Green)),
+        Span::styled(
+            format!(
+                " {}/{total}{more} symbols",
+                format_file_count(state.symbol_matches)
+            ),
+            dim,
+        ),
+    ])
 }
 
 /// Draws the whole screen. `preview` is the selected file's preview, if
@@ -960,8 +1013,13 @@ fn draw(
         let grep_row = matches!(state.mode, AppMode::ContentSearch { .. })
             .then(|| state.grep_rows.get(index))
             .flatten();
+        let symbol_row = matches!(state.mode, AppMode::SymbolSearch { .. })
+            .then(|| state.symbol_rows.get(index))
+            .flatten();
         let line = if let Some(row) = grep_row {
             grep_row_line(row, list_width, selected, &hint, options.group_matches)
+        } else if let Some(row) = symbol_row {
+            crate::symbol_view::symbol_row_line(row, query, list_width, selected, &hint)
         } else {
             item_line(
                 item,
@@ -1456,7 +1514,10 @@ mod tests {
         assert!(rows[6].starts_with("> alph"), "{rows:?}");
         assert_eq!(cursor, Some(Position::new(6, 6)));
         // status right-aligned in the prompt row: scan complete, matches/files
-        assert!(rows[6].ends_with(&format!("\u{2713} {total_matches}/4")), "{rows:?}");
+        assert!(
+            rows[6].ends_with(&format!("\u{2713} {total_matches}/4")),
+            "{rows:?}"
+        );
         // best match nearest the prompt, selected with a marker and a hint;
         // no file details by default
         assert!(rows[5].starts_with("> "), "{rows:?}");
