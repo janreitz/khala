@@ -1117,3 +1117,20 @@ fn kinds_limit_file_search_to_files_or_dirs() {
     assert_eq!(names(&f.app), ["alpha.txt", "beta.txt"]);
     f.app.shutdown();
 }
+
+/// The scan reports paths below the canonical root, so a root given through
+/// a symlink (or, on Windows, an 8.3 short name) is stripped as that
+#[cfg(unix)]
+#[test]
+fn relative_paths_below_a_symlinked_root() {
+    let mut f = fixture_with(false, false, &["sub/qqzx.txt"], vec![], |config| {
+        let link = config.index_roots.first().unwrap().with_file_name("link");
+        std::os::unix::fs::symlink(config.index_roots.first().unwrap(), &link).unwrap();
+        config.index_roots = [link].into();
+    });
+    f.app.set_relative_paths(true);
+    type_text(&mut f.app, "qqzx");
+    f.wait_until(|app| !app.state().items.is_empty());
+    assert_eq!(f.app.state().items[0].title, "\u{1f4c4} sub/qqzx.txt");
+    f.app.shutdown();
+}

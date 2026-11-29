@@ -339,7 +339,12 @@ impl App {
     /// The index roots to show file paths relative to: none for absolute
     fn path_roots(&self) -> Vec<PathBuf> {
         if self.relative_paths {
-            self.index_roots.iter().cloned().collect()
+            // As the indexer reports them: below the canonical roots (on
+            // Windows e.g. without 8.3 short names)
+            self.index_roots
+                .iter()
+                .map(|root| khala_core::indexer::canonical(root).unwrap_or_else(|_| root.clone()))
+                .collect()
         } else {
             Vec::new()
         }

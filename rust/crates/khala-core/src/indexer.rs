@@ -179,8 +179,9 @@ impl Drop for CompleteOnDrop<'_> {
     }
 }
 
-/// `fs::canonicalize`, without the `\\?\` prefix Windows adds.
-fn canonical(path: &Path) -> std::io::Result<PathBuf> {
+/// `fs::canonicalize`, without the `\\?\` prefix Windows adds. The scan
+/// reports paths below the roots canonicalized like this.
+pub fn canonical(path: &Path) -> std::io::Result<PathBuf> {
     let canon = fs::canonicalize(path)?;
     #[cfg(windows)]
     {
