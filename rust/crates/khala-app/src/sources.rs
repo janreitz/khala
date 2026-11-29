@@ -17,6 +17,7 @@ use khala_core::ranker::rank_top_n;
 use khala_core::sources::{
     SIGIL, SourceCommand, SourceDef, SourceItem, Sources, default_url_action, key,
 };
+use std::path::Path;
 use std::sync::Arc;
 
 /// Source items mixed into file search, at most
@@ -173,10 +174,32 @@ pub fn rank(
 }
 
 /// Shows the items of a source search: failed sources first, as errors,
-/// then the ranked items
-pub fn show_search(state: &mut State, sources: &Sources, route: &Route, boost: Boost) {
+/// then the ranked items. Without any sources, a row saying where to put
+/// them (`sources_dir`).
+pub fn show_search(
+    state: &mut State,
+    sources: &Sources,
+    route: &Route,
+    boost: Boost,
+    sources_dir: &Path,
+) {
     let mut items = Vec::new();
     let mut rows = Vec::new();
+    if sources.defs().is_empty() {
+        items.push(Item {
+            title: format!(
+                "No custom sources yet: add .ini files to {}",
+                sources_dir.display()
+            ),
+            description:
+                "The README's \"Custom Sources\" section and the samples in sources/ show how"
+                    .into(),
+            path: None,
+            command: Command::Noop,
+            hotkey: None,
+        });
+        rows.push(None);
+    }
     let mut summary = SourceSummary {
         sources: route.sources.len(),
         ..SourceSummary::default()

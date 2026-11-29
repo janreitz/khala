@@ -497,6 +497,13 @@ impl App {
         self.state.selected = 0;
         self.state.visible_offset = 0;
         let input = self.state.input.clone();
+        // Leaving symbol search or the git lens, also for content search
+        if !input.starts_with(':') {
+            self.state.symbol_rows.clear();
+        }
+        if !input.starts_with('@') {
+            self.state.git_rows.clear();
+        }
         if let Some(query) = input.strip_prefix('#') {
             self.ranker.pause();
             self.state.mode = AppMode::ContentSearch {
@@ -538,8 +545,6 @@ impl App {
             self.enter_git_lens(query);
             return;
         }
-        self.state.symbol_rows.clear();
-        self.state.git_rows.clear();
         // File results keep theirs until the next ones come
         if !self.items_are_files {
             self.state.source_rows.clear();
@@ -554,9 +559,16 @@ impl App {
                 query: route.query.to_owned(),
                 source: route.source.clone(),
             };
-            sources::show_search(&mut self.state, &self.sources, &route, &|key, score| {
-                boost(&self.picks, || key.to_owned(), score)
-            });
+            {
+                let dir = self.sources_dir();
+                sources::show_search(
+                    &mut self.state,
+                    &self.sources,
+                    &route,
+                    &|key, score| boost(&self.picks, || key.to_owned(), score),
+                    &dir,
+                );
+            }
             self.items_are_files = false;
         } else if let Some(query) = input.strip_prefix('>') {
             self.ranker.pause();
@@ -799,9 +811,14 @@ impl App {
             AppMode::SourceSearch { .. } => {
                 let input = self.state.input.clone();
                 if let Some(route) = sources::route(&input, self.sources.defs()) {
-                    sources::show_search(&mut self.state, &self.sources, &route, &|key, score| {
-                        boost(&self.picks, || key.to_owned(), score)
-                    });
+                    let dir = self.sources_dir();
+                    sources::show_search(
+                        &mut self.state,
+                        &self.sources,
+                        &route,
+                        &|key, score| boost(&self.picks, || key.to_owned(), score),
+                        &dir,
+                    );
                 }
                 true
             }
@@ -811,6 +828,15 @@ impl App {
             }
             _ => false,
         }
+    }
+
+    /// Where the user's custom sources go: `sources/` next to the config
+    fn sources_dir(&self) -> PathBuf {
+        self.config
+            .config_path
+            .parent()
+            .unwrap_or_else(|| Path::new(""))
+            .join("sources")
     }
 
     /// Custom source items: the definitions and what they've listed

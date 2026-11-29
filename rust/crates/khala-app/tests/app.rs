@@ -1059,3 +1059,18 @@ fn picked_source_items_rank_first_until_forgotten() {
     assert!(!pick_log(&f).contains("prod-web"));
     f.app.shutdown();
 }
+
+#[test]
+fn source_search_without_sources_says_where_they_go() {
+    let mut f = fixture(false, false, &[], vec![]);
+    type_text(&mut f.app, ";");
+    let items = &f.app.state().items;
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert!(
+        items[0].title.starts_with("No custom sources yet"),
+        "{}",
+        items[0].title
+    );
+    assert!(items[0].title.contains("sources"), "{}", items[0].title);
+    f.app.shutdown();
+}

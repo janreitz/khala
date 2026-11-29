@@ -414,7 +414,16 @@ impl Worker {
                 for dir in EXCLUDED_DIRS {
                     command.arg(format!("--exclude={dir}"));
                 }
-                command.arg("--").args(&self.roots).stdin(Stdio::null());
+                // ctags has no `--` to end its options, so a root that
+                // looks like one is passed as `./-root`
+                let roots = self.roots.iter().map(|root| {
+                    if root.as_os_str().to_string_lossy().starts_with('-') {
+                        Path::new(".").join(root)
+                    } else {
+                        root.clone()
+                    }
+                });
+                command.args(roots).stdin(Stdio::null());
             }
         }
         command.stdout(Stdio::piped()).stderr(Stdio::piped());
