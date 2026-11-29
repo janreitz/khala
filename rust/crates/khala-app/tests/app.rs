@@ -122,6 +122,7 @@ fn fixture_with(
         AppOptions {
             background_mode_active: background,
             history_path: Some(dir.path().join("history.txt")),
+            picks_path: None,
             desktop_apps: Some(apps),
             startup_errors: vec![],
             index_roots: None,
@@ -671,5 +672,76 @@ fn hash_prefix_searches_contents_with_rg() {
             .first()
             .is_some_and(|i| i.title.ends_with("notes.txt"))
     });
+    f.app.shutdown();
+}
+
+#[cfg(unix)]
+fn pick_log(f: &Fixture) -> String {
+    std::fs::read_to_string(f.dir.path().join("pick_log.txt")).unwrap_or_default()
+}
+
+#[cfg(unix)]
+#[test]
+fn picked_apps_rank_higher_until_forgotten() {
+    let apps = vec![
+        app_info("Term A", "", "true"),
+        app_info("Term B", "", "true"),
+    ];
+    let mut f = fixture(false, false, &[], apps);
+    let titles =
+        |app: &App| -> Vec<String> { app.state().items.iter().map(|i| i.title.clone()).collect() };
+    type_text(&mut f.app, "!term");
+    assert_eq!(titles(&f.app), ["Term A", "Term B"]);
+    assert!(!f.app.is_picked(&f.app.state().items[1]));
+    f.app.handle(key(Key::Down));
+    assert!(f.app.handle(key(Key::Enter)).is_empty());
+    assert!(pick_log(&f).contains("\tapp:Term B\n"), "{}", pick_log(&f));
+    f.app.handle(key(Key::Backspace));
+    type_text(&mut f.app, "m");
+    assert_eq!(titles(&f.app), ["Term B", "Term A"]);
+    assert!(f.app.is_picked(&f.app.state().items[0]));
+
+    // Forgetting re-ranks at once
+    assert!(f.app.forget_selected());
+    assert_eq!(titles(&f.app), ["Term A", "Term B"]);
+    assert!(!pick_log(&f).contains("Term B"));
+    assert!(!f.app.forget_selected());
+    f.app.shutdown();
+}
+
+#[cfg(unix)]
+#[test]
+fn picked_files_rank_higher_in_file_search() {
+    let mut f = fixture_with(false, false, &["a/notes.txt", "b/notes.txt"], vec![], |c| {
+        c.editor = "true".into();
+    });
+    type_text(&mut f.app, "notes.txt");
+    f.wait_until(|app| app.state().items.len() == 2);
+    // Equal scores: the second is whichever was indexed later
+    let second = f.app.state().items[1].path.clone().unwrap();
+    f.app.handle(key(Key::Down));
+    assert!(f.app.handle(key(Key::Enter)).is_empty());
+    assert!(pick_log(&f).contains(&format!("\t{}\n", second.display())));
+
+    // The next query is ranked with the boost
+    f.app.handle(key(Key::Backspace));
+    f.wait_until(|app| {
+        app.state().items.len() == 2 && app.state().items[0].path.as_ref() == Some(&second)
+    });
+    assert!(f.app.is_picked(&f.app.state().items[0]));
+    assert!(!f.app.is_picked(&f.app.state().items[1]));
+    f.app.shutdown();
+}
+
+#[cfg(unix)]
+#[test]
+fn frecency_off_remembers_nothing() {
+    let apps = vec![app_info("Term A", "", "true")];
+    let mut f = fixture_with(false, false, &[], apps, |c| c.frecency = false);
+    type_text(&mut f.app, "!term");
+    f.app.handle(key(Key::Enter));
+    f.app.record_path_pick(std::path::Path::new("/x"));
+    assert!(!f.app.forget_selected());
+    assert!(!f.dir.path().join("pick_log.txt").exists());
     f.app.shutdown();
 }

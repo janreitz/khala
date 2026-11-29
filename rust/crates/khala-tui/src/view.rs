@@ -224,6 +224,7 @@ pub fn help_sections(options: ViewOptions) -> Vec<(&'static str, Vec<Hint>)> {
                 .chain([
                     ("tab, \u{2192}", "all its actions (\u{2190} back)"),
                     ("ctrl+1..0", "the 1st..10th row, at once"),
+                    ("ctrl+x", "forget it (rank it as if never picked)"),
                 ])
                 .collect(),
         ),
@@ -1456,7 +1457,10 @@ mod tests {
         assert!(rows[6].starts_with("> alph"), "{rows:?}");
         assert_eq!(cursor, Some(Position::new(6, 6)));
         // status right-aligned in the prompt row: scan complete, matches/files
-        assert!(rows[6].ends_with(&format!("\u{2713} {total_matches}/4")), "{rows:?}");
+        assert!(
+            rows[6].ends_with(&format!("\u{2713} {total_matches}/4")),
+            "{rows:?}"
+        );
         // best match nearest the prompt, selected with a marker and a hint;
         // no file details by default
         assert!(rows[5].starts_with("> "), "{rows:?}");

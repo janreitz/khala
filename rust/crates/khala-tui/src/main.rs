@@ -294,6 +294,8 @@ fn run(
     let preview_toggle = KeyCombo::new(Key::Letter('p'), Modifiers::CTRL);
     let paths_toggle = KeyCombo::new(Key::Letter('r'), Modifiers::CTRL);
     let details_toggle = KeyCombo::new(Key::Letter('l'), Modifiers::CTRL);
+    // Removes the selected item from the frecency pick log
+    let forget = KeyCombo::new(Key::Letter('x'), Modifiers::CTRL);
     let size = terminal.size()?;
     let mut area = Rect::new(0, 0, size.width, size.height);
     if app
@@ -401,6 +403,10 @@ fn run(
                     }
                     if input == Input::Key(details_toggle) {
                         options.file_details = !options.file_details;
+                        continue;
+                    }
+                    if input == Input::Key(forget) {
+                        app.forget_selected();
                         continue;
                     }
                     if input == Input::Key(paths_toggle) {
@@ -564,6 +570,10 @@ fn main() {
     );
     restore_terminal();
     drop(terminal);
+    // The shell acts on the pick, so remember it here
+    if let Ok(Some(pick)) = &result {
+        app.record_path_pick(&pick.target());
+    }
     app.shutdown();
     match result {
         Err(e) => {

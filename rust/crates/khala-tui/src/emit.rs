@@ -45,6 +45,17 @@ pub enum Pick {
     Edit(PathBuf, Option<u64>),
 }
 
+impl Pick {
+    /// The file or directory the pick acts on: for a cd, the directory
+    /// (a file's parent)
+    pub fn target(&self) -> PathBuf {
+        match self {
+            Pick::Cd(path) if !path.is_dir() => path.parent().unwrap_or(path).to_path_buf(),
+            Pick::Insert(path) | Pick::Cd(path) | Pick::Edit(path, _) => path.clone(),
+        }
+    }
+}
+
 /// The pick an input makes in emit/print mode, if any. `None` means the
 /// input goes to the app as usual.
 pub fn pick_for(input: &Input, state: &State) -> Option<Pick> {
@@ -98,10 +109,7 @@ fn ctrl_digit_index(combo: KeyCombo) -> Option<usize> {
 /// The text to print on stdout for `pick`. `cwd` makes paths below it
 /// relative; `editor` is `$EDITOR`.
 pub fn render(pick: &Pick, mode: OutputMode, cwd: Option<&Path>, editor: Option<&str>) -> String {
-    let target = match pick {
-        Pick::Cd(path) if !path.is_dir() => path.parent().unwrap_or(path).to_path_buf(),
-        Pick::Insert(path) | Pick::Cd(path) | Pick::Edit(path, _) => path.clone(),
-    };
+    let target = pick.target();
     if mode == OutputMode::Print {
         return format!("{}\n", target.display());
     }
