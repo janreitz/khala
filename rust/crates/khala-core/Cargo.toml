@@ -8,6 +8,7 @@ rust-version.workspace = true
 getrandom = "0.3"
 memchr = "2.8.3"
 rayon = "1.12.0"
+serde_json = "1.0.154"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

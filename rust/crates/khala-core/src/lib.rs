@@ -13,6 +13,7 @@ pub mod actions;
 pub mod apps;
 pub mod config;
 pub mod fuzzy;
+pub mod grep;
 pub mod highlight;
 pub mod history;
 pub mod index;

@@ -1,7 +1,7 @@
 //! crossterm events to `khala_app::Input`.
 
 use crate::view::Layout;
-use khala_app::{Input, MouseButton, ScrollDirection, State};
+use khala_app::{AppMode, Input, MouseButton, ScrollDirection, State};
 use khala_core::keys::{Key, KeyCombo, Modifiers};
 use ratatui::crossterm::event::{
     KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton as CtButton, MouseEvent,
@@ -29,6 +29,32 @@ pub fn is_interrupt(event: &KeyEvent) -> bool {
     event.kind != KeyEventKind::Release
         && event.modifiers.contains(KeyModifiers::CONTROL)
         && matches!(event.code, KeyCode::Char('c' | 'C'))
+}
+
+/// How a key scrolls the preview
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PreviewScroll {
+    /// Lines, negative towards the start
+    Lines(isize),
+    /// Pages (the pane's height), negative towards the start
+    Pages(isize),
+}
+
+/// Shift+Up/Down scroll the preview a line, PgUp/PgDn a page. Up is always
+/// towards the start of the file, whatever the layout.
+pub fn preview_scroll(event: &KeyEvent) -> Option<PreviewScroll> {
+    if event.kind == KeyEventKind::Release {
+        return None;
+    }
+    let shift = event.modifiers == KeyModifiers::SHIFT;
+    let plain = event.modifiers == KeyModifiers::NONE;
+    match event.code {
+        KeyCode::Up if shift => Some(PreviewScroll::Lines(-1)),
+        KeyCode::Down if shift => Some(PreviewScroll::Lines(1)),
+        KeyCode::PageUp if plain => Some(PreviewScroll::Pages(-1)),
+        KeyCode::PageDown if plain => Some(PreviewScroll::Pages(1)),
+        _ => None,
+    }
 }
 
 /// Plain characters become text; named keys and anything with Ctrl, Alt or
@@ -86,6 +112,75 @@ pub fn translate_key(event: KeyEvent) -> Option<Input> {
     Some(Input::Key(KeyCombo::new(key, modifiers)))
 }
 
+/// What to do with a key, see [`list_key`]
+#[derive(Debug, Clone, PartialEq)]
+pub enum ListKey {
+    /// Hand it to the app
+    Pass(Input),
+    /// At an end of the list: drop it
+    Ignore,
+    /// Away from the best match, at the end of the results loaded so far
+    /// while the ranker has more: replay it once more results arrive
+    Defer(Input),
+}
+
+/// Up and Down move the way the list looks, and only within it.
+///
+/// The app model assumes the GUI's order (best match on top, Up goes towards
+/// it). In the default layout the best match is at the bottom next to the
+/// prompt, so the keys swap, as the mouse wheel does in [`translate_mouse`].
+///
+/// The model would step past the best match into the query history, and wrap
+/// from the last result back to the first, both of which lose your place in
+/// the list, so the keys stop at the ends instead. The model only holds the
+/// results loaded so far (a page of look-ahead): a move past those, while
+/// there are more matches, is deferred rather than dropped.
+pub fn list_key(input: Input, prompt_top: bool, state: &State) -> ListKey {
+    classify(orient_key(input, prompt_top), state)
+}
+
+/// [`list_key`] for an input already in the model's orientation
+pub fn classify(input: Input, state: &State) -> ListKey {
+    let Input::Key(KeyCombo { key, .. }) = input else {
+        return ListKey::Pass(input);
+    };
+    let len = state.items.len();
+    match key {
+        Key::Up if len == 0 || state.selected == 0 => ListKey::Ignore,
+        Key::Down if state.selected + 1 >= len => {
+            if more_matches_coming(state) {
+                ListKey::Defer(input)
+            } else {
+                ListKey::Ignore
+            }
+        }
+        _ => ListKey::Pass(input),
+    }
+}
+
+/// Whether the ranker has matches beyond the loaded results
+fn more_matches_coming(state: &State) -> bool {
+    matches!(state.mode, AppMode::FileSearch { .. })
+        && state
+            .last_file_update
+            .as_ref()
+            .is_some_and(|u| u.total_matches > state.items.len())
+}
+
+fn orient_key(input: Input, prompt_top: bool) -> Input {
+    match input {
+        Input::Key(KeyCombo { key, modifiers }) if !prompt_top => {
+            let key = match key {
+                Key::Up => Key::Down,
+                Key::Down => Key::Up,
+                other => other,
+            };
+            Input::Key(KeyCombo::new(key, modifiers))
+        }
+        other => other,
+    }
+}
+
 /// Mouse events become hover, click and scroll inputs. Rows are hit-tested
 /// against `layout` and the state's visible offset.
 ///
@@ -94,7 +189,9 @@ pub fn translate_key(event: KeyEvent) -> Option<Input> {
 /// items, which is the model's `Down`.
 pub fn translate_mouse(event: MouseEvent, layout: &Layout, state: &State) -> Option<Input> {
     let hit = layout
-        .row_at(event.row)
+        .in_list_column(event.column)
+        .then(|| layout.row_at(event.row))
+        .flatten()
         .map(|k| state.visible_offset + k)
         .filter(|&i| i < state.items.len());
     match event.kind {
@@ -111,12 +208,12 @@ pub fn translate_mouse(event: MouseEvent, layout: &Layout, state: &State) -> Opt
             };
             Some(Input::ClickItem { index, button })
         }
-        MouseEventKind::ScrollUp => Some(Input::Scroll(if layout.reverse {
+        MouseEventKind::ScrollUp => Some(Input::Scroll(if layout.prompt_top {
             ScrollDirection::Up
         } else {
             ScrollDirection::Down
         })),
-        MouseEventKind::ScrollDown => Some(Input::Scroll(if layout.reverse {
+        MouseEventKind::ScrollDown => Some(Input::Scroll(if layout.prompt_top {
             ScrollDirection::Down
         } else {
             ScrollDirection::Up
@@ -138,6 +235,95 @@ mod tests {
 
     fn combo(k: Key, m: Modifiers) -> Option<Input> {
         Some(Input::Key(KeyCombo::new(k, m)))
+    }
+
+    #[test]
+    fn preview_scroll_keys() {
+        let shift = KeyModifiers::SHIFT;
+        let none = KeyModifiers::NONE;
+        let scroll = |code, mods| preview_scroll(&key(code, mods));
+        assert_eq!(scroll(KeyCode::Up, shift), Some(PreviewScroll::Lines(-1)));
+        assert_eq!(scroll(KeyCode::Down, shift), Some(PreviewScroll::Lines(1)));
+        assert_eq!(
+            scroll(KeyCode::PageUp, none),
+            Some(PreviewScroll::Pages(-1))
+        );
+        assert_eq!(
+            scroll(KeyCode::PageDown, none),
+            Some(PreviewScroll::Pages(1))
+        );
+        // Plain arrows move in the list; other modifiers aren't ours
+        assert_eq!(scroll(KeyCode::Up, none), None);
+        assert_eq!(scroll(KeyCode::Down, KeyModifiers::CONTROL), None);
+        assert_eq!(scroll(KeyCode::PageUp, shift), None);
+        let mut release = key(KeyCode::PageDown, none);
+        release.kind = KeyEventKind::Release;
+        assert_eq!(preview_scroll(&release), None);
+    }
+
+    #[test]
+    fn arrows_stop_at_the_ends_of_the_list() {
+        let up = Input::Key(KeyCombo::new(Key::Up, Modifiers::NONE));
+        let down = Input::Key(KeyCombo::new(Key::Down, Modifiers::NONE));
+        let mut s = state(0, 0, 0);
+        s.history = vec!["old query".into()];
+        // Empty list: no history, nothing
+        assert_eq!(list_key(up.clone(), true, &s), ListKey::Ignore);
+        assert_eq!(list_key(down.clone(), true, &s), ListKey::Ignore);
+
+        s.items = state(3, 0, 0).items;
+        // Best match selected: towards it is the edge, away from it is fine.
+        // Reverse layout: best match on top, so Up is the edge.
+        assert_eq!(list_key(up.clone(), true, &s), ListKey::Ignore);
+        assert_eq!(
+            list_key(down.clone(), true, &s),
+            ListKey::Pass(down.clone())
+        );
+        // Default layout: best match at the bottom, so Down is the edge
+        assert_eq!(list_key(down.clone(), false, &s), ListKey::Ignore);
+        assert_eq!(list_key(up.clone(), false, &s), ListKey::Pass(down.clone()));
+
+        // Last item selected: no wrap-around
+        s.selected = 2;
+        assert_eq!(list_key(down.clone(), true, &s), ListKey::Ignore);
+        assert_eq!(list_key(up.clone(), false, &s), ListKey::Ignore);
+        assert_eq!(list_key(up.clone(), true, &s), ListKey::Pass(up.clone()));
+
+        let text = Input::Text("k".into());
+        assert_eq!(list_key(text.clone(), false, &s), ListKey::Pass(text));
+    }
+
+    #[test]
+    fn moves_past_the_loaded_results_wait_for_more() {
+        let down = Input::Key(KeyCombo::new(Key::Down, Modifiers::NONE));
+        let mut s = state(3, 0, 2);
+        s.last_file_update = Some(khala_core::ranker::ResultUpdate {
+            total_matches: 10,
+            ..Default::default()
+        });
+        assert_eq!(classify(down.clone(), &s), ListKey::Defer(down.clone()));
+        // All loaded: the real end
+        s.last_file_update.as_mut().unwrap().total_matches = 3;
+        assert_eq!(classify(down.clone(), &s), ListKey::Ignore);
+        // Outside file search there's nothing more to load
+        s.last_file_update.as_mut().unwrap().total_matches = 10;
+        s.mode = AppMode::CommandSearch {
+            query: String::new(),
+        };
+        assert_eq!(classify(down, &s), ListKey::Ignore);
+    }
+
+    #[test]
+    fn arrows_follow_the_layout() {
+        let up = Input::Key(KeyCombo::new(Key::Up, Modifiers::NONE));
+        let down = Input::Key(KeyCombo::new(Key::Down, Modifiers::SHIFT));
+        let shifted_up = Input::Key(KeyCombo::new(Key::Up, Modifiers::SHIFT));
+        let plain_down = Input::Key(KeyCombo::new(Key::Down, Modifiers::NONE));
+        assert_eq!(orient_key(up.clone(), false), plain_down);
+        assert_eq!(orient_key(down.clone(), false), shifted_up);
+        assert_eq!(orient_key(up.clone(), true), up);
+        let text = Input::Text("k".into());
+        assert_eq!(orient_key(text.clone(), false), text);
     }
 
     #[test]
@@ -264,7 +450,7 @@ mod tests {
 
     #[test]
     fn mouse_hit_testing_default_layout() {
-        // height 10: prompt y=9, status y=8, item k at y=7-k
+        // height 10: hints y=9, prompt y=8, item k at y=7-k
         let layout = Layout::new(Rect::new(0, 0, 40, 10), false);
         let s = state(20, 5, 5);
         assert_eq!(
@@ -290,7 +476,7 @@ mod tests {
                 button: MouseButton::Secondary
             })
         );
-        // prompt and status rows are not items
+        // prompt and hint rows are not items
         for y in [8, 9] {
             assert_eq!(
                 translate_mouse(mouse(MouseEventKind::Down(CtButton::Left), y), &layout, &s),
@@ -305,6 +491,26 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn clicks_in_the_preview_are_not_on_items() {
+        // 80 wide: 31 columns of results
+        let layout = Layout::with_preview(Rect::new(0, 0, 80, 10), false, true);
+        let s = state(20, 0, 0);
+        let click = |column| {
+            let mut event = mouse(MouseEventKind::Down(CtButton::Left), 6);
+            event.column = column;
+            translate_mouse(event, &layout, &s)
+        };
+        assert_eq!(
+            click(30),
+            Some(Input::ClickItem {
+                index: 1,
+                button: MouseButton::Primary
+            })
+        );
+        assert_eq!(click(31), None);
     }
 
     #[test]
@@ -324,9 +530,9 @@ mod tests {
             translate_mouse(mouse(MouseEventKind::ScrollUp, 4), &rev, &s),
             Some(Input::Scroll(ScrollDirection::Up))
         );
-        // reverse: prompt y=0, status y=1, item k at y=2+k
+        // prompt on top: prompt y=0, item k at y=1+k, hints y=9
         assert_eq!(
-            translate_mouse(mouse(MouseEventKind::Down(CtButton::Left), 3), &rev, &s),
+            translate_mouse(mouse(MouseEventKind::Down(CtButton::Left), 2), &rev, &s),
             Some(Input::ClickItem {
                 index: 1,
                 button: MouseButton::Primary

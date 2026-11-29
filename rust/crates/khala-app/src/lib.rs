@@ -42,12 +42,14 @@ use khala_core::actions::{Command, CustomCommand, Effect, Item, global_actions, 
 use khala_core::apps::{ApplicationInfo, scan_app_infos};
 use khala_core::config::Config;
 use khala_core::fuzzy;
+use khala_core::grep::{Grep, GrepUpdate};
 use khala_core::history::{load_history, save_history};
 use khala_core::index::StreamingIndex;
 use khala_core::indexer::{ScanOptions, scan_streaming};
 use khala_core::platform::history_path;
-use khala_core::ranker::{Notify, ResultUpdate, StreamingRanker, rank_top_n};
+use khala_core::ranker::{Notify, RankerOptions, ResultUpdate, StreamingRanker, rank_top_n};
 use khala_core::slot::LastWriterWins;
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -80,6 +82,18 @@ pub struct AppOptions {
     pub desktop_apps: Option<Vec<ApplicationInfo>>,
     /// Config warnings etc., shown as errors at startup
     pub startup_errors: Vec<String>,
+    /// Directories to index instead of `config.index_roots`. Kept out of the
+    /// config so that saving it on shutdown doesn't persist them.
+    pub index_roots: Option<BTreeSet<PathBuf>>,
+    /// With an empty query, list all indexed files (shallowest first)
+    /// instead of nothing
+    pub empty_query_lists_all: bool,
+    /// Show file results relative to the index root they're in, see
+    /// [`App::set_relative_paths`]
+    pub relative_paths: bool,
+    /// One content search row per file instead of per match, see
+    /// [`App::set_group_matches`]
+    pub group_matches: bool,
 }
 
 struct Indexer {
@@ -89,6 +103,8 @@ struct Indexer {
 
 pub struct App {
     config: Config,
+    /// What gets indexed: `config.index_roots` unless overridden
+    index_roots: BTreeSet<PathBuf>,
     state: State,
     index: Arc<StreamingIndex>,
     results: Arc<LastWriterWins<ResultUpdate>>,
@@ -96,17 +112,27 @@ pub struct App {
     indexer: Option<Indexer>,
     desktop_apps: Vec<ApplicationInfo>,
     global_actions: Vec<Item>,
+    grep: Grep,
+    grep_results: Arc<LastWriterWins<GrepUpdate>>,
+    /// The content query rg was last started with
+    grep_query: String,
     history_path: PathBuf,
     /// The lowercased file query the ranker was last given; results for any
     /// other query are stale
     file_query: String,
     /// Whether `state.items` are file results (or a restored cache)
     items_are_files: bool,
+    relative_paths: bool,
+    group_matches: bool,
 }
 
-fn start_indexer(config: &Config, index: &Arc<StreamingIndex>) -> Indexer {
+fn start_indexer(
+    config: &Config,
+    roots: &BTreeSet<PathBuf>,
+    index: &Arc<StreamingIndex>,
+) -> Indexer {
     let options = ScanOptions {
-        roots: config.index_roots.iter().cloned().collect(),
+        roots: roots.iter().cloned().collect(),
         ignore_dirs: config.ignore_dirs.clone(),
         ignore_dir_names: config.ignore_dir_names.iter().map(OsString::from).collect(),
     };
@@ -128,7 +154,8 @@ impl Indexer {
 }
 
 impl App {
-    /// Starts indexing `config.index_roots` and the ranker, scans desktop
+    /// Starts indexing `config.index_roots` (or `options.index_roots`) and
+    /// the ranker, scans desktop
     /// apps and loads history. Returns quickly; indexing runs in the
     /// background.
     pub fn new(config: Config, options: AppOptions, notify: Notify) -> Self {
@@ -142,14 +169,27 @@ impl App {
 
         let index = Arc::new(StreamingIndex::new());
         let results = Arc::new(LastWriterWins::new());
-        let indexer = Some(start_indexer(&config, &index));
-        let ranker = StreamingRanker::new(Arc::clone(&index), Arc::clone(&results), notify);
+        let index_roots = options
+            .index_roots
+            .unwrap_or_else(|| config.index_roots.clone());
+        let indexer = Some(start_indexer(&config, &index_roots, &index));
+        let grep_results = Arc::new(LastWriterWins::new());
+        let grep = Grep::new(Arc::clone(&grep_results), Arc::clone(&notify));
+        let ranker = StreamingRanker::with_options(
+            Arc::clone(&index),
+            Arc::clone(&results),
+            notify,
+            RankerOptions {
+                empty_query_lists_all: options.empty_query_lists_all,
+            },
+        );
         ranker.update_request(
             String::new(),
             layout::required_item_count(&state, state.max_visible_items),
         );
         Self {
             config,
+            index_roots,
             state,
             index,
             results,
@@ -157,10 +197,71 @@ impl App {
             indexer,
             desktop_apps,
             global_actions,
+            grep,
+            grep_results,
+            grep_query: String::new(),
             history_path,
             file_query: String::new(),
             items_are_files: false,
+            relative_paths: options.relative_paths,
+            group_matches: options.group_matches,
         }
+    }
+
+    pub fn group_matches(&self) -> bool {
+        self.group_matches
+    }
+
+    /// One content search row per file (with all its matches), or per
+    /// match. Takes effect at once.
+    pub fn set_group_matches(&mut self, group: bool) {
+        if self.group_matches != group {
+            self.group_matches = group;
+            self.state.selected = 0;
+            self.state.visible_offset = 0;
+            self.refresh_grep_items();
+        }
+    }
+
+    /// Rebuilds the content search items from the last update
+    fn refresh_grep_items(&mut self) {
+        if matches!(self.state.mode, AppMode::ContentSearch { .. })
+            && let Some(update) = &self.state.last_grep_update
+        {
+            let (items, rows) =
+                files::convert_grep_update(update, &self.path_roots(), self.group_matches);
+            self.state.items = items;
+            self.state.grep_rows = rows;
+        }
+    }
+
+    /// The index roots to show file paths relative to: none for absolute
+    fn path_roots(&self) -> Vec<PathBuf> {
+        if self.relative_paths {
+            self.index_roots.iter().cloned().collect()
+        } else {
+            Vec::new()
+        }
+    }
+
+    pub fn relative_paths(&self) -> bool {
+        self.relative_paths
+    }
+
+    /// Shows file results relative to their index root, or absolute. Takes
+    /// effect at once: the current results are converted again.
+    pub fn set_relative_paths(&mut self, relative: bool) {
+        if self.relative_paths == relative {
+            return;
+        }
+        self.relative_paths = relative;
+        if self.items_are_files
+            && matches!(self.state.mode, AppMode::FileSearch { .. })
+            && let Some(update) = &self.state.last_file_update
+        {
+            self.state.items = files::convert_file_results(&update.results, &self.path_roots());
+        }
+        self.refresh_grep_items();
     }
 
     pub fn handle(&mut self, input: Input) -> Vec<FrontendRequest> {
@@ -245,7 +346,7 @@ impl App {
     fn on_context_menu_toggled(&mut self) {
         if matches!(self.state.mode, AppMode::FileSearch { .. }) {
             self.state.items = match &self.state.last_file_update {
-                Some(update) => files::convert_file_results(&update.results),
+                Some(update) => files::convert_file_results(&update.results, &self.path_roots()),
                 None => Vec::new(),
             };
             self.items_are_files = true;
@@ -260,6 +361,29 @@ impl App {
         self.state.selected = 0;
         self.state.visible_offset = 0;
         let input = self.state.input.clone();
+        if let Some(query) = input.strip_prefix('#') {
+            self.ranker.pause();
+            self.state.mode = AppMode::ContentSearch {
+                query: query.to_owned(),
+            };
+            if query != self.grep_query || self.state.last_grep_update.is_none() {
+                self.grep_query = query.to_owned();
+                self.state.items.clear();
+                self.state.grep_rows.clear();
+                self.state.last_grep_update = None;
+                let roots: Vec<PathBuf> = self.index_roots.iter().cloned().collect();
+                self.grep.search(query, &roots);
+            }
+            self.items_are_files = false;
+            return;
+        }
+        // Leaving content search
+        if !self.grep_query.is_empty() || self.state.last_grep_update.is_some() {
+            self.grep.stop();
+            self.grep_query.clear();
+            self.state.last_grep_update = None;
+            self.state.grep_rows.clear();
+        }
         if let Some(query) = input.strip_prefix('>') {
             self.ranker.pause();
             self.state.mode = AppMode::CommandSearch {
@@ -330,26 +454,42 @@ impl App {
         self.index.clear();
         self.state.items.clear();
         self.state.last_file_update = None;
-        self.indexer = Some(start_indexer(&self.config, &self.index));
+        self.indexer = Some(start_indexer(&self.config, &self.index_roots, &self.index));
         self.ranker
             .update_request(self.file_query.clone(), self.required_count());
     }
 
-    /// Takes the latest ranker update, if any, and applies it to the state.
-    /// Returns whether the state changed (the frontend should redraw).
+    /// Takes the latest ranker and content search updates, if any, and
+    /// applies them to the state. Returns whether the state changed (the
+    /// frontend should redraw).
     pub fn poll_results(&mut self) -> bool {
+        let grep_changed = self.poll_grep();
         let Some(update) = self.results.take() else {
-            return false;
+            return grep_changed;
         };
-        if update.query != self.file_query {
-            return false;
+        if update.query != self.file_query || !matches!(self.state.mode, AppMode::FileSearch { .. })
+        {
+            return grep_changed;
         }
-        if !matches!(self.state.mode, AppMode::FileSearch { .. }) {
-            return false;
-        }
-        self.state.items = files::convert_file_results(&update.results);
+        self.state.items = files::convert_file_results(&update.results, &self.path_roots());
         self.state.last_file_update = Some(update);
         self.items_are_files = true;
+        true
+    }
+
+    /// Takes the latest content search update, if it's for the current
+    /// content query
+    fn poll_grep(&mut self) -> bool {
+        let Some(update) = self.grep_results.take() else {
+            return false;
+        };
+        if !matches!(self.state.mode, AppMode::ContentSearch { .. })
+            || update.query != self.grep_query
+        {
+            return false;
+        }
+        self.state.last_grep_update = Some(update);
+        self.refresh_grep_items();
         true
     }
 
@@ -402,7 +542,8 @@ impl App {
             AppMode::FileSearch { query }
             | AppMode::AppSearch { query }
             | AppMode::CommandSearch { query } => Some(fuzzy::lowercase_query(query)),
-            AppMode::ContextMenu { .. } | AppMode::Error => None,
+            // A regex, not a fuzzy query: the preview marks the line instead
+            AppMode::ContentSearch { .. } | AppMode::ContextMenu { .. } | AppMode::Error => None,
         }
     }
 

@@ -3,11 +3,14 @@
 //! `serialize_file_info` (`src/utility.cpp`).
 
 use khala_core::actions::{Command, Item};
+use khala_core::grep::{GrepMatch, GrepUpdate};
 use khala_core::platform::{display_path, path_bytes, path_from_bytes};
 use khala_core::ranker::FileResult;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-pub fn convert_file_results(results: &[FileResult]) -> Vec<Item> {
+/// `relative_to`: index roots to show paths relative to (the longest one
+/// containing a path wins); empty for absolute paths, as in the C++
+pub fn convert_file_results(results: &[FileResult], relative_to: &[PathBuf]) -> Vec<Item> {
     results
         .iter()
         .map(|result| {
@@ -18,7 +21,10 @@ pub fn convert_file_results(results: &[FileResult]) -> Vec<Item> {
                 ("\u{1f4c4}", Command::OpenFile(path.clone()))
             };
             Item {
-                title: format!("{icon} {}", display_path(path_bytes(&path))),
+                title: format!(
+                    "{icon} {}",
+                    display_path(path_bytes(shown_path(&path, relative_to)))
+                ),
                 description: serialize_file_info(&path),
                 path: Some(path),
                 command,
@@ -26,6 +32,92 @@ pub fn convert_file_results(results: &[FileResult]) -> Vec<Item> {
             }
         })
         .collect()
+}
+
+/// One content search row: a single match, or with grouping all matches
+/// in one file. Kept next to the items (`State::grep_rows`) so frontends
+/// can draw the matches themselves.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GrepRow {
+    pub path: PathBuf,
+    /// The path as shown (relative to its root if asked to)
+    pub shown: String,
+    /// In file order as rg reports them, at least one
+    pub hits: Vec<GrepMatch>,
+}
+
+/// Content search results as items and rows, one per match or with `group`
+/// one per file (in the order rg found them). An item opens its file at its
+/// (first) match. A failed search is one item saying why, and no rows.
+pub fn convert_grep_update(
+    update: &GrepUpdate,
+    relative_to: &[PathBuf],
+    group: bool,
+) -> (Vec<Item>, Vec<GrepRow>) {
+    if let Some(error) = &update.error {
+        let item = Item {
+            title: format!("\u{26a0} {error}"),
+            description: String::new(),
+            path: None,
+            command: Command::Noop,
+            hotkey: None,
+        };
+        return (vec![item], vec![]);
+    }
+    let mut rows: Vec<GrepRow> = Vec::new();
+    let mut row_of: std::collections::HashMap<&Path, usize> = std::collections::HashMap::new();
+    for m in &update.matches {
+        if group && let Some(&i) = row_of.get(m.path.as_path()) {
+            rows[i].hits.push(m.clone());
+            continue;
+        }
+        row_of.insert(&m.path, rows.len());
+        rows.push(GrepRow {
+            path: m.path.clone(),
+            shown: display_path(path_bytes(shown_path(&m.path, relative_to))),
+            hits: vec![m.clone()],
+        });
+    }
+    let items = rows.iter().map(|row| grep_item(row, group)).collect();
+    (items, rows)
+}
+
+fn grep_item(row: &GrepRow, group: bool) -> Item {
+    let first = &row.hits[0];
+    let title = if group {
+        let n = row.hits.len();
+        format!(
+            "{}  ({n} {})",
+            row.shown,
+            if n == 1 { "match" } else { "matches" }
+        )
+    } else {
+        format!("{}:{}  {}", row.shown, first.line, first.text.trim())
+    };
+    Item {
+        title,
+        description: String::new(),
+        path: Some(row.path.clone()),
+        command: Command::OpenFileAt {
+            path: row.path.clone(),
+            line: first.line,
+        },
+        hotkey: None,
+    }
+}
+
+/// `path` relative to the longest of `roots` that contains it. A root that
+/// is the filesystem root (`/`, `C:\`) doesn't shorten anything, so paths
+/// below it stay absolute; so do paths outside all roots.
+fn shown_path<'a>(path: &'a Path, roots: &[PathBuf]) -> &'a Path {
+    roots
+        .iter()
+        .filter(|root| root.parent().is_some())
+        .filter_map(|root| path.strip_prefix(root).ok())
+        .filter(|rel| !rel.as_os_str().is_empty())
+        // The longest root leaves the shortest remainder
+        .min_by_key(|rel| rel.as_os_str().len())
+        .unwrap_or(path)
 }
 
 fn format_size(bytes: u64) -> String {
@@ -160,7 +252,7 @@ mod tests {
                 score: 0.5,
             },
         ];
-        let items = convert_file_results(&results);
+        let items = convert_file_results(&results, &[]);
         assert_eq!(items.len(), 2);
         assert!(items[0].title.starts_with("\u{1f4c4} "));
         assert_eq!(items[0].command, Command::OpenFile(file.clone()));
@@ -170,5 +262,70 @@ mod tests {
             items[1].command,
             Command::OpenDirectory(dir.path().to_path_buf())
         );
+    }
+
+    #[test]
+    fn grep_rows_per_match_or_per_file() {
+        let hit = |path: &str, line| GrepMatch {
+            path: path.into(),
+            line,
+            text: format!("  text {line}"),
+            ranges: vec![(2, 6)],
+        };
+        let update = GrepUpdate {
+            query: "text".into(),
+            matches: vec![hit("/r/a.rs", 1), hit("/r/b.rs", 4), hit("/r/a.rs", 9)],
+            done: true,
+            ..GrepUpdate::default()
+        };
+        let roots = [PathBuf::from("/r")];
+        let (items, rows) = convert_grep_update(&update, &roots, false);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(items[0].title, format!("a.rs:1  text 1"));
+        assert_eq!(
+            items[2].command,
+            Command::OpenFileAt {
+                path: "/r/a.rs".into(),
+                line: 9
+            }
+        );
+
+        // Grouped: in the order the files came, all their matches
+        let (items, rows) = convert_grep_update(&update, &roots, true);
+        assert_eq!(rows.len(), 2);
+        assert_eq!((rows[0].shown.as_str(), rows[0].hits.len()), ("a.rs", 2));
+        assert_eq!(rows[0].hits[1].line, 9);
+        assert_eq!(items[0].title, "a.rs  (2 matches)");
+        assert_eq!(items[1].title, "b.rs  (1 match)");
+        assert_eq!(
+            items[0].command,
+            Command::OpenFileAt {
+                path: "/r/a.rs".into(),
+                line: 1
+            }
+        );
+
+        let failed = GrepUpdate {
+            error: Some("regex parse error".into()),
+            ..GrepUpdate::default()
+        };
+        let (items, rows) = convert_grep_update(&failed, &roots, true);
+        assert!(items[0].title.contains("regex parse error") && rows.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn paths_relative_to_roots() {
+        let roots: Vec<PathBuf> = vec!["/work".into(), "/work/proj".into(), "/".into()];
+        let shown = |p: &str| shown_path(Path::new(p), &roots).to_path_buf();
+        // The longest containing root
+        assert_eq!(shown("/work/proj/src/a.rs"), PathBuf::from("src/a.rs"));
+        assert_eq!(shown("/work/other.txt"), PathBuf::from("other.txt"));
+        // `/` doesn't count, and a root itself stays absolute
+        assert_eq!(shown("/etc/hosts"), PathBuf::from("/etc/hosts"));
+        assert_eq!(shown("/work"), PathBuf::from("/work"));
+        // Prefixes are whole components
+        assert_eq!(shown("/workshop/x"), PathBuf::from("/workshop/x"));
+        assert_eq!(shown("/etc/x"), shown_path(Path::new("/etc/x"), &[]));
     }
 }

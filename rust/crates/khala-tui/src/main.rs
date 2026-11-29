@@ -1,17 +1,29 @@
 //! Terminal frontend (Phase 3B): ratatui + crossterm, fzf-like layout, same
 //! features as the egui frontend except background mode (a terminal can't
 //! hide itself, so Escape, Hide and Quit all exit).
+//!
+//! The UI is drawn on the terminal device (`/dev/tty`) rather than stdout,
+//! so stdout is free to carry a result: with `--emit` or `--print` the chosen
+//! file is reported there instead of opened (see [`emit`]), which is how the
+//! zle widget in `shell/khala.zsh` gets it into the command line.
 
+mod emit;
 mod input;
+mod preview;
 mod view;
 
+use emit::{OutputMode, Pick};
+use input::{ListKey, PreviewScroll};
 use khala_app::{App, AppOptions, FrontendRequest, Input};
 use khala_core::config::{Config, load_config};
+use khala_core::keys::{Key, KeyCombo, Modifiers};
+use preview::{Preview, Previewer};
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use ratatui::crossterm::event::{
     self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
-    Event, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+    Event, KeyCode, KeyEventKind, KeyModifiers, KeyboardEnhancementFlags, MouseEventKind,
+    PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
 use ratatui::crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
@@ -19,8 +31,10 @@ use ratatui::crossterm::terminal::{
 };
 use ratatui::crossterm::{cursor, execute};
 use ratatui::layout::Rect;
-use std::io::{self, IsTerminal, Stdout};
-use std::path::PathBuf;
+use std::collections::BTreeSet;
+use std::fs::File;
+use std::io::{self, IsTerminal, Write};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -29,31 +43,58 @@ use view::{Layout, ViewOptions};
 const USAGE: &str = "\
 khala-tui: keyboard-driven file and app launcher for the terminal
 
-Usage: khala-tui [--reverse] [--config PATH]
+Usage: khala-tui [--bottom] [--config PATH] [--root DIR]... [--emit | --print]
 
-  --reverse       prompt at the top, best match first (like fzf --reverse)
+  --bottom        prompt at the bottom, best match nearest it (like fzf);
+                  by default it's at the top, best match first
   --config PATH   use this config file instead of the default
+  --root DIR      index DIR instead of the configured roots (repeatable)
+  --emit          report the chosen file on stdout for a shell widget:
+                    Enter      insert its path   (\"insert\" + path)
+                    Alt+Enter  cd to it/its dir  (\"run\" + command)
+                    Ctrl+E     open in $EDITOR   (\"run\" + command)
+  --print         print the chosen path on stdout instead of opening it
   -h, --help      show this help
 
-Type to search files, `>` for utility actions, `!` for applications.
-Enter runs, Tab/Right opens the actions of a file, Esc or Ctrl+C quits.";
+Lists the files below the roots, then type to search them, `>` for utility
+actions, `!` for applications.
+Enter runs, Tab/Right opens the actions of a file, Esc or Ctrl+C quits.
+With --emit/--print the exit status is 0 if something was picked, else 130.";
 
 struct Args {
-    reverse: bool,
+    prompt_top: bool,
     config: Option<PathBuf>,
+    roots: Vec<PathBuf>,
+    output: OutputMode,
 }
 
 fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Args>, String> {
     let mut parsed = Args {
-        reverse: false,
+        prompt_top: true,
         config: None,
+        roots: Vec::new(),
+        output: OutputMode::Run,
     };
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "--reverse" => parsed.reverse = true,
+            "--bottom" => parsed.prompt_top = false,
             "--config" => {
                 parsed.config = Some(args.next().ok_or("--config needs a path")?.into());
+            }
+            "--root" => parsed
+                .roots
+                .push(args.next().ok_or("--root needs a directory")?.into()),
+            "--emit" | "--print" => {
+                let mode = if arg == "--emit" {
+                    OutputMode::Emit
+                } else {
+                    OutputMode::Print
+                };
+                if parsed.output != OutputMode::Run && parsed.output != mode {
+                    return Err("--emit and --print exclude each other".into());
+                }
+                parsed.output = mode;
             }
             "-h" | "--help" => return Ok(None),
             other => return Err(format!("unknown argument: {other}")),
@@ -67,6 +108,8 @@ enum Msg {
     Terminal(Event),
     /// The app has new results (its `notify` callback fired)
     Wake,
+    /// A preview is ready
+    PreviewReady,
     /// Reading terminal events failed for good
     InputFailed,
 }
@@ -74,10 +117,23 @@ enum Msg {
 static TERMINAL_ACTIVE: AtomicBool = AtomicBool::new(false);
 static ENHANCED_KEYS: AtomicBool = AtomicBool::new(false);
 
-fn setup_terminal() -> io::Result<Terminal<CrosstermBackend<Stdout>>> {
+type Tui = Terminal<CrosstermBackend<File>>;
+
+/// The terminal itself, whatever stdin and stdout are redirected to
+fn open_tty() -> io::Result<File> {
+    #[cfg(unix)]
+    let tty = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/tty");
+    #[cfg(windows)]
+    let tty = std::fs::OpenOptions::new().write(true).open("CONOUT$");
+    tty
+}
+
+fn setup_terminal(mut out: File) -> io::Result<Tui> {
     enable_raw_mode()?;
     TERMINAL_ACTIVE.store(true, Ordering::SeqCst);
-    let mut out = io::stdout();
     execute!(
         out,
         EnterAlternateScreen,
@@ -85,7 +141,7 @@ fn setup_terminal() -> io::Result<Terminal<CrosstermBackend<Stdout>>> {
         EnableBracketedPaste
     )?;
     // Lets terminals that can, report Ctrl+digit and friends distinctly
-    if supports_keyboard_enhancement().unwrap_or(false)
+    if with_stdout_on_tty(&out, supports_keyboard_enhancement).unwrap_or(false)
         && execute!(
             out,
             PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
@@ -97,22 +153,61 @@ fn setup_terminal() -> io::Result<Terminal<CrosstermBackend<Stdout>>> {
     Terminal::new(CrosstermBackend::new(out))
 }
 
+/// Runs `f` with fd 1 pointing at the terminal, if stdout is redirected.
+///
+/// crossterm's keyboard-enhancement query opens `/dev/tty` read-only, so its
+/// write fails and it falls back to stdout: under `$(khala-tui --emit)` the
+/// query would land in the result, the terminal would never answer and the
+/// first keys typed would be swallowed while crossterm waits for the reply.
+#[cfg(unix)]
+fn with_stdout_on_tty<R>(tty: &File, f: impl FnOnce() -> R) -> R {
+    use std::os::fd::AsRawFd;
+    if io::stdout().is_terminal() {
+        return f();
+    }
+    let _ = io::stdout().flush();
+    // SAFETY: plain fd calls; fd 1 is restored before returning and `saved`
+    // is closed exactly once
+    let saved = unsafe { libc::dup(libc::STDOUT_FILENO) };
+    if saved < 0 || unsafe { libc::dup2(tty.as_raw_fd(), libc::STDOUT_FILENO) } < 0 {
+        if saved >= 0 {
+            unsafe { libc::close(saved) };
+        }
+        return f();
+    }
+    let result = f();
+    let _ = io::stdout().flush();
+    unsafe {
+        libc::dup2(saved, libc::STDOUT_FILENO);
+        libc::close(saved);
+    }
+    result
+}
+
+/// Windows queries the console directly, not through stdout
+#[cfg(windows)]
+fn with_stdout_on_tty<R>(_tty: &File, f: impl FnOnce() -> R) -> R {
+    f()
+}
+
 /// Idempotent and best effort: also runs from the panic hook
 fn restore_terminal() {
     if !TERMINAL_ACTIVE.swap(false, Ordering::SeqCst) {
         return;
     }
-    let mut out = io::stdout();
-    if ENHANCED_KEYS.swap(false, Ordering::SeqCst) {
-        let _ = execute!(out, PopKeyboardEnhancementFlags);
+    // A fresh handle: this also runs from the panic hook
+    if let Ok(mut out) = open_tty() {
+        if ENHANCED_KEYS.swap(false, Ordering::SeqCst) {
+            let _ = execute!(out, PopKeyboardEnhancementFlags);
+        }
+        let _ = execute!(
+            out,
+            DisableBracketedPaste,
+            DisableMouseCapture,
+            LeaveAlternateScreen,
+            cursor::Show
+        );
     }
-    let _ = execute!(
-        out,
-        DisableBracketedPaste,
-        DisableMouseCapture,
-        LeaveAlternateScreen,
-        cursor::Show
-    );
     let _ = disable_raw_mode();
 }
 
@@ -124,10 +219,42 @@ fn install_panic_hook() {
     }));
 }
 
-fn viewport_input(area: Rect, reverse: bool) -> Input {
+fn viewport_input(area: Rect, prompt_top: bool) -> Input {
     Input::Viewport {
-        max_visible_items: Layout::new(area, reverse).list_rows().max(1),
+        max_visible_items: Layout::new(area, prompt_top).list_rows().max(1),
     }
+}
+
+/// Replays deferred moves while the new results make room for them; drops
+/// them once the real end of the results is reached
+fn replay_deferred(app: &mut App, deferred: &mut Vec<Input>) {
+    while let Some(input) = deferred.first().cloned() {
+        match input::classify(input, app.state()) {
+            // Moves never quit
+            ListKey::Pass(input) => drop(app.handle(input)),
+            ListKey::Defer(_) => return,
+            ListKey::Ignore => {
+                deferred.clear();
+                return;
+            }
+        }
+        deferred.remove(0);
+    }
+}
+
+/// Lines the mouse wheel scrolls the preview by
+const WHEEL_LINES: isize = 3;
+
+/// Moves the preview's scroll position, keeping the last line at the bottom
+fn scroll_preview(options: &mut ViewOptions, step: PreviewScroll, pane: Rect, preview: &Preview) {
+    let page = view::preview_rows(pane).max(1) as isize;
+    let delta = match step {
+        PreviewScroll::Lines(n) => n,
+        PreviewScroll::Pages(n) => n * page,
+    };
+    let max = view::max_preview_scroll(preview, pane);
+    let current = options.preview_scroll.min(max);
+    options.preview_scroll = current.saturating_add_signed(delta).min(max);
 }
 
 /// A terminal can't hide, so hiding is quitting too
@@ -135,52 +262,185 @@ fn is_exit(request: &FrontendRequest) -> bool {
     matches!(request, FrontendRequest::Quit | FrontendRequest::Hide)
 }
 
-/// Runs until the app asks to quit (or the input fails), then returns so the
-/// caller can restore the terminal and shut the app down.
+/// Runs until the app asks to quit (or the input fails, or something is
+/// picked in emit/print mode), then returns so the caller can restore the
+/// terminal and shut the app down.
 fn run(
-    terminal: &mut Terminal<CrosstermBackend<Stdout>>,
+    terminal: &mut Tui,
     app: &mut App,
     rx: &mpsc::Receiver<Msg>,
-    reverse: bool,
-) -> io::Result<()> {
-    let options = ViewOptions {
-        reverse,
+    previewer: &Previewer,
+    prompt_top: bool,
+    output: OutputMode,
+) -> io::Result<Option<Pick>> {
+    let mut options = ViewOptions {
+        prompt_top,
         ctrl_digit_hints: ENHANCED_KEYS.load(Ordering::SeqCst),
+        emit: output == OutputMode::Emit,
+        preview: true,
+        preview_scroll: 0,
+        relative_paths: app.relative_paths(),
+        file_details: false,
+        help: false,
+        preview_hit: 0,
+        group_matches: app.group_matches(),
     };
+    // Which row the current match refers to: another row starts at its first
+    let mut hit_row: Option<(PathBuf, usize)> = None;
+    let group_toggle = KeyCombo::new(Key::Letter('g'), Modifiers::CTRL);
+    // What the scroll position refers to: a new selection starts at the top
+    // (and a content match's line, which it opens at)
+    let mut scrolled: Option<(PathBuf, Option<u64>)> = None;
+    let preview_toggle = KeyCombo::new(Key::Letter('p'), Modifiers::CTRL);
+    let paths_toggle = KeyCombo::new(Key::Letter('r'), Modifiers::CTRL);
+    let details_toggle = KeyCombo::new(Key::Letter('l'), Modifiers::CTRL);
     let size = terminal.size()?;
     let mut area = Rect::new(0, 0, size.width, size.height);
     if app
-        .handle(viewport_input(area, reverse))
+        .handle(viewport_input(area, prompt_top))
         .iter()
         .any(is_exit)
     {
-        return Ok(());
+        return Ok(None);
     }
 
+    // Moves past the loaded results, replayed as more arrive (input::ListKey)
+    let mut deferred: Vec<Input> = Vec::new();
     loop {
-        terminal.draw(|frame| view::render(frame, app, options))?;
+        let target = options
+            .preview
+            .then(|| view::preview_target(app.state()))
+            .flatten()
+            .map(Path::to_path_buf);
+        if let Some(path) = &target {
+            previewer.request(path);
+        }
+        let row = target.clone().map(|path| (path, app.state().selected));
+        if row != hit_row {
+            options.preview_hit = 0;
+            hit_row = row;
+        }
+        let line = view::selected_hits(app.state())
+            .get(options.preview_hit)
+            .map(|hit| hit.line);
+        let shown = target.clone().map(|path| (path, line));
+        if shown != scrolled {
+            // A match opens a third down the pane, the line marked
+            let rows = options
+                .layout(area, app.state())
+                .preview()
+                .map_or(0, view::preview_rows);
+            let index = line.map(|l| usize::try_from(l.saturating_sub(1)).unwrap_or(usize::MAX));
+            options.preview_scroll = index.map_or(0, |i| i.saturating_sub(rows / 3));
+            scrolled = shown;
+        }
+        let preview = target.and_then(|path| previewer.get(&path));
+        terminal.draw(|frame| view::render(frame, app, options, preview.as_deref()))?;
 
         // Block for one message, then take everything that's already queued
         // before drawing again
         let Ok(first) = rx.recv() else {
-            return Ok(());
+            return Ok(None);
         };
         let mut msg = Some(first);
         while let Some(m) = msg.take().or_else(|| rx.try_recv().ok()) {
             let inputs = match m {
                 Msg::Wake => {
-                    app.poll_results();
+                    if app.poll_results() {
+                        replay_deferred(app, &mut deferred);
+                    }
                     continue;
                 }
-                Msg::InputFailed => return Ok(()),
+                Msg::PreviewReady => continue,
+                Msg::InputFailed => return Ok(None),
                 Msg::Terminal(Event::Key(key)) => {
                     if input::is_interrupt(&key) {
-                        return Ok(());
+                        return Ok(None);
                     }
-                    input::translate_key(key).into_iter().collect()
+                    // The key overview: any key closes it, and does nothing else
+                    if key.kind != KeyEventKind::Release {
+                        if options.help {
+                            options.help = false;
+                            continue;
+                        }
+                        if key.code == KeyCode::F(1) {
+                            options.help = true;
+                            continue;
+                        }
+                    }
+                    // Alt+Up/Down: the previous/next match of a content search row
+                    if key.modifiers == KeyModifiers::ALT
+                        && matches!(key.code, KeyCode::Up | KeyCode::Down)
+                        && key.kind != KeyEventKind::Release
+                    {
+                        let n = view::selected_hits(app.state()).len();
+                        if n > 0 {
+                            let step = if key.code == KeyCode::Down { 1 } else { n - 1 };
+                            options.preview_hit = (options.preview_hit + step) % n;
+                        }
+                        continue;
+                    }
+                    if let Some(step) = input::preview_scroll(&key) {
+                        let pane = options.layout(area, app.state()).preview();
+                        if let (Some(pane), Some(preview)) = (pane, preview.as_deref()) {
+                            scroll_preview(&mut options, step, pane, preview);
+                            continue;
+                        }
+                    }
+                    let Some(input) = input::translate_key(key) else {
+                        continue;
+                    };
+                    if input == Input::Key(preview_toggle) {
+                        options.preview = !options.preview;
+                        continue;
+                    }
+                    if input == Input::Key(group_toggle) {
+                        app.set_group_matches(!app.group_matches());
+                        options.group_matches = app.group_matches();
+                        continue;
+                    }
+                    if input == Input::Key(details_toggle) {
+                        options.file_details = !options.file_details;
+                        continue;
+                    }
+                    if input == Input::Key(paths_toggle) {
+                        app.set_relative_paths(!app.relative_paths());
+                        options.relative_paths = app.relative_paths();
+                        continue;
+                    }
+                    match input::list_key(input, prompt_top, app.state()) {
+                        ListKey::Pass(input) => {
+                            deferred.clear();
+                            vec![input]
+                        }
+                        ListKey::Ignore => continue,
+                        ListKey::Defer(input) => {
+                            deferred.push(input);
+                            continue;
+                        }
+                    }
                 }
                 Msg::Terminal(Event::Mouse(mouse)) => {
-                    let layout = Layout::new(area, reverse);
+                    let layout = options.layout(area, app.state());
+                    // The wheel over the preview scrolls it
+                    if let (Some(pane), Some(preview)) = (layout.preview(), preview.as_deref())
+                        && pane.contains(ratatui::layout::Position::new(mouse.column, mouse.row))
+                    {
+                        let step = match mouse.kind {
+                            MouseEventKind::ScrollUp => Some(-WHEEL_LINES),
+                            MouseEventKind::ScrollDown => Some(WHEEL_LINES),
+                            _ => None,
+                        };
+                        if let Some(lines) = step {
+                            scroll_preview(
+                                &mut options,
+                                PreviewScroll::Lines(lines),
+                                pane,
+                                preview,
+                            );
+                        }
+                        continue;
+                    }
                     input::translate_mouse(mouse, &layout, app.state())
                         .into_iter()
                         .collect()
@@ -188,13 +448,28 @@ fn run(
                 Msg::Terminal(Event::Paste(text)) => vec![Input::Text(text)],
                 Msg::Terminal(Event::Resize(width, height)) => {
                     area = Rect::new(0, 0, width, height);
-                    vec![viewport_input(area, reverse)]
+                    vec![viewport_input(area, prompt_top)]
                 }
                 Msg::Terminal(_) => continue,
             };
             for input in inputs {
+                if output != OutputMode::Run
+                    && let Some(pick) = emit::pick_for(&input, app.state())
+                {
+                    // Edit at the match shown, not the row's first
+                    let pick = match pick {
+                        Pick::Edit(path, Some(_)) => {
+                            let line = view::selected_hits(app.state())
+                                .get(options.preview_hit)
+                                .map(|hit| hit.line);
+                            Pick::Edit(path, line)
+                        }
+                        pick => pick,
+                    };
+                    return Ok(Some(pick));
+                }
                 if app.handle(input).iter().any(is_exit) {
-                    return Ok(());
+                    return Ok(None);
                 }
             }
         }
@@ -213,10 +488,20 @@ fn main() {
             std::process::exit(2);
         }
     };
-    if !io::stdout().is_terminal() || !io::stdin().is_terminal() {
-        eprintln!("khala-tui needs a terminal");
-        std::process::exit(1);
-    }
+    let tty = match open_tty() {
+        Ok(tty) if tty.is_terminal() => tty,
+        _ => {
+            eprintln!("khala-tui needs a terminal");
+            std::process::exit(1);
+        }
+    };
+    let index_roots = match resolve_roots(&args.roots) {
+        Ok(roots) => roots,
+        Err(e) => {
+            eprintln!("khala-tui: {e}");
+            std::process::exit(2);
+        }
+    };
 
     let loaded = load_config(&args.config.unwrap_or_else(Config::default_path));
     let (tx, rx) = mpsc::channel();
@@ -231,13 +516,18 @@ fn main() {
         AppOptions {
             background_mode_active: false,
             startup_errors: loaded.warnings,
+            index_roots,
+            // A shell picker starts out listing what's there, like fd | fzf
+            empty_query_lists_all: true,
+            relative_paths: true,
+            group_matches: true,
             ..AppOptions::default()
         },
         notify,
     );
 
     install_panic_hook();
-    let mut terminal = match setup_terminal() {
+    let mut terminal = match setup_terminal(tty) {
         Ok(terminal) => terminal,
         Err(e) => {
             restore_terminal();
@@ -245,6 +535,13 @@ fn main() {
             eprintln!("khala-tui: cannot set up the terminal: {e}");
             std::process::exit(1);
         }
+    };
+
+    let previewer = {
+        let tx = tx.clone();
+        Previewer::new(move || {
+            let _ = tx.send(Msg::PreviewReady);
+        })
     };
 
     // The thread ends with the process: it can't be woken out of `read`
@@ -257,14 +554,58 @@ fn main() {
         let _ = tx.send(Msg::InputFailed);
     });
 
-    let result = run(&mut terminal, &mut app, &rx, args.reverse);
+    let result = run(
+        &mut terminal,
+        &mut app,
+        &rx,
+        &previewer,
+        args.prompt_top,
+        args.output,
+    );
     restore_terminal();
     drop(terminal);
     app.shutdown();
-    if let Err(e) = result {
-        eprintln!("khala-tui: {e}");
-        std::process::exit(1);
+    match result {
+        Err(e) => {
+            eprintln!("khala-tui: {e}");
+            std::process::exit(1);
+        }
+        // Only now, with the terminal restored, so nothing mixes with drawing
+        Ok(Some(pick)) => {
+            let cwd = std::env::current_dir().ok();
+            let editor = std::env::var("VISUAL")
+                .or_else(|_| std::env::var("EDITOR"))
+                .ok();
+            let text = emit::render(&pick, args.output, cwd.as_deref(), editor.as_deref());
+            let mut stdout = io::stdout().lock();
+            if stdout
+                .write_all(text.as_bytes())
+                .and_then(|()| stdout.flush())
+                .is_err()
+            {
+                std::process::exit(1);
+            }
+        }
+        Ok(None) if args.output != OutputMode::Run => std::process::exit(130),
+        Ok(None) => {}
     }
+}
+
+/// `--root` directories as absolute paths, so results are absolute too.
+/// `None` without any: index the configured roots.
+fn resolve_roots(roots: &[PathBuf]) -> Result<Option<BTreeSet<PathBuf>>, String> {
+    if roots.is_empty() {
+        return Ok(None);
+    }
+    roots
+        .iter()
+        .map(|root| match std::fs::canonicalize(root) {
+            Ok(path) if path.is_dir() => Ok(path),
+            Ok(_) => Err(format!("--root {}: not a directory", root.display())),
+            Err(e) => Err(format!("--root {}: {e}", root.display())),
+        })
+        .collect::<Result<_, _>>()
+        .map(Some)
 }
 
 #[cfg(test)]
@@ -278,9 +619,21 @@ mod tests {
     #[test]
     fn argument_parsing() {
         let a = args(&[]).unwrap().unwrap();
-        assert!(!a.reverse && a.config.is_none());
-        let a = args(&["--reverse", "--config", "x.ini"]).unwrap().unwrap();
-        assert!(a.reverse);
+        assert!(a.prompt_top && a.config.is_none() && a.roots.is_empty());
+        assert_eq!(a.output, OutputMode::Run);
+        let a = args(&["--emit", "--root", "a", "--root", "b"])
+            .unwrap()
+            .unwrap();
+        assert_eq!(a.output, OutputMode::Emit);
+        assert_eq!(a.roots, [PathBuf::from("a"), PathBuf::from("b")]);
+        assert_eq!(
+            args(&["--print"]).unwrap().unwrap().output,
+            OutputMode::Print
+        );
+        assert!(args(&["--emit", "--print"]).is_err());
+        assert!(args(&["--root"]).is_err());
+        let a = args(&["--bottom", "--config", "x.ini"]).unwrap().unwrap();
+        assert!(!a.prompt_top);
         assert_eq!(a.config, Some(PathBuf::from("x.ini")));
         assert!(args(&["--help"]).unwrap().is_none());
         assert!(args(&["--config"]).is_err());
@@ -288,7 +641,23 @@ mod tests {
     }
 
     #[test]
-    fn viewport_excludes_prompt_and_status() {
+    fn roots_are_made_absolute_and_must_be_directories() {
+        assert_eq!(resolve_roots(&[]), Ok(None));
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("f");
+        std::fs::write(&file, "").unwrap();
+        let roots = resolve_roots(&[dir.path().join(".")]).unwrap().unwrap();
+        assert_eq!(roots, [dir.path().canonicalize().unwrap()].into());
+        assert!(
+            resolve_roots(&[file])
+                .unwrap_err()
+                .contains("not a directory")
+        );
+        assert!(resolve_roots(&[dir.path().join("missing")]).is_err());
+    }
+
+    #[test]
+    fn viewport_excludes_prompt_and_hints() {
         assert_eq!(
             viewport_input(Rect::new(0, 0, 80, 24), false),
             Input::Viewport {

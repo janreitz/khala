@@ -124,6 +124,10 @@ fn fixture_with(
             history_path: Some(dir.path().join("history.txt")),
             desktop_apps: Some(apps),
             startup_errors: vec![],
+            index_roots: None,
+            empty_query_lists_all: false,
+            relative_paths: false,
+            group_matches: false,
         },
         notify,
     );
@@ -537,6 +541,135 @@ fn reload_index_picks_up_new_files() {
             .items
             .first()
             .is_some_and(|i| i.title.ends_with("qqzx.txt"))
+    });
+    f.app.shutdown();
+}
+
+#[test]
+fn index_roots_option_replaces_the_configured_roots() {
+    let dir = tempfile::tempdir().unwrap();
+    let configured = dir.path().join("configured");
+    let other = dir.path().join("other");
+    for (root, file) in [
+        (&configured, "qqzx-configured.txt"),
+        (&other, "qqzx-other.txt"),
+    ] {
+        std::fs::create_dir_all(root).unwrap();
+        std::fs::write(root.join(file), "x").unwrap();
+    }
+    let (tx, rx) = mpsc::channel();
+    let tx = Mutex::new(tx);
+    let mut f = Fixture {
+        app: App::new(
+            Config {
+                index_roots: [configured.clone()].into(),
+                ..Config::default()
+            },
+            AppOptions {
+                history_path: Some(dir.path().join("history.txt")),
+                desktop_apps: Some(vec![]),
+                index_roots: Some([other].into()),
+                ..Default::default()
+            },
+            Arc::new(move || {
+                let _ = tx.lock().unwrap().send(());
+            }),
+        ),
+        wakeups: rx,
+        dir,
+    };
+    type_text(&mut f.app, "qqzx");
+    f.wait_until(|app| {
+        app.state()
+            .items
+            .first()
+            .is_some_and(|i| i.title.ends_with("qqzx-other.txt"))
+    });
+    assert_eq!(f.app.state().items.len(), 1);
+    // The override isn't written back into the config
+    assert_eq!(f.app.config().index_roots, [configured].into());
+    f.app.shutdown();
+}
+
+#[test]
+fn relative_paths_toggle_at_once() {
+    let mut f = fixture(false, false, &["sub/qqzx.txt"], vec![]);
+    type_text(&mut f.app, "qqzx");
+    f.wait_until(|app| !app.state().items.is_empty());
+    let root = f.root();
+    let title = |app: &App| app.state().items[0].title.clone();
+    assert!(title(&f.app).ends_with(&format!("{}", root.join("sub").join("qqzx.txt").display())));
+    f.app.set_relative_paths(true);
+    let rel = format!(
+        "\u{1f4c4} {}",
+        std::path::Path::new("sub").join("qqzx.txt").display()
+    );
+    assert_eq!(title(&f.app), rel);
+    // The path itself stays absolute
+    assert_eq!(
+        f.app.state().items[0].path,
+        Some(root.join("sub").join("qqzx.txt"))
+    );
+    // New results come relative too
+    type_text(&mut f.app, ".");
+    f.wait_until(|app| {
+        app.file_query() == "qqzx."
+            && app
+                .state()
+                .last_file_update
+                .as_ref()
+                .is_some_and(|u| u.query == "qqzx.")
+    });
+    assert_eq!(title(&f.app), rel);
+    f.app.set_relative_paths(false);
+    assert!(title(&f.app).ends_with(&format!("{}", root.join("sub").join("qqzx.txt").display())));
+    f.app.shutdown();
+}
+
+#[test]
+fn hash_prefix_searches_contents_with_rg() {
+    if std::process::Command::new("rg")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        eprintln!("rg not installed, skipping");
+        return;
+    }
+    let mut f = fixture(false, false, &["notes.txt"], vec![]);
+    std::fs::write(f.root().join("code.rs"), "fn main() {}\n// zqneedle here\n").unwrap();
+    f.app.set_relative_paths(true);
+    type_text(&mut f.app, "#zqneedle");
+    assert!(matches!(f.app.state().mode, AppMode::ContentSearch { .. }));
+    f.wait_until(|app| {
+        app.state()
+            .last_grep_update
+            .as_ref()
+            .is_some_and(|u| u.done)
+    });
+    let items = &f.app.state().items;
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].title, "code.rs:2  // zqneedle here");
+    assert_eq!(
+        items[0].command,
+        Command::OpenFileAt {
+            path: f.root().join("code.rs"),
+            line: 2
+        }
+    );
+
+    // Back to file search: the content results go
+    for _ in 0.."#zqneedle".len() {
+        f.app.handle(key(Key::Backspace));
+    }
+    type_text(&mut f.app, "notes");
+    assert!(matches!(f.app.state().mode, AppMode::FileSearch { .. }));
+    assert!(f.app.state().last_grep_update.is_none());
+    f.wait_until(|app| {
+        app.state()
+            .items
+            .first()
+            .is_some_and(|i| i.title.ends_with("notes.txt"))
     });
     f.app.shutdown();
 }

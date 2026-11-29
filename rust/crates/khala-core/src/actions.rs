@@ -22,6 +22,12 @@ pub struct CustomCommand {
 pub enum Command {
     Noop,
     OpenFile(PathBuf),
+    /// A content search match: the file, at a 1-based line. Opened like
+    /// [`Command::OpenFile`]; frontends that can, go to the line.
+    OpenFileAt {
+        path: PathBuf,
+        line: u64,
+    },
     OpenDirectory(PathBuf),
     RemoveFile(PathBuf),
     RemoveFileRecursive(PathBuf),
@@ -281,7 +287,9 @@ fn remove_all(path: &Path) -> std::io::Result<()> {
 pub fn process_command(command: &Command, config: &Config) -> Result<Option<Effect>, String> {
     match command {
         Command::Noop => {}
-        Command::OpenFile(path) => platform::open_file(path, &config.editor)?,
+        Command::OpenFile(path) | Command::OpenFileAt { path, .. } => {
+            platform::open_file(path, &config.editor)?
+        }
         Command::OpenDirectory(path) => platform::open_directory(path, &config.file_manager)?,
         Command::RemoveFile(path) => remove(path).map_err(|e| path_err(path, e))?,
         Command::RemoveFileRecursive(path) => remove_all(path).map_err(|e| path_err(path, e))?,

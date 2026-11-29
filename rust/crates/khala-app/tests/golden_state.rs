@@ -63,6 +63,8 @@ fn command_index(c: &Command) -> usize {
         Command::CopyUnixTimestamp => 9,
         Command::CopyUuid => 10,
         Command::Custom(_) => 11,
+        // Rust-only: content search matches
+        Command::OpenFileAt { .. } => 12,
     }
 }
 
@@ -87,6 +89,8 @@ fn mode_desc(mode: &AppMode) -> String {
         }
         AppMode::AppSearch { query } => format!("AppSearch:{query}"),
         AppMode::CommandSearch { query } => format!("CommandSearch:{query}"),
+        // Rust-only: the `#` prefix
+        AppMode::ContentSearch { query } => format!("ContentSearch:{query}"),
         AppMode::Error => "Error".into(),
     }
 }

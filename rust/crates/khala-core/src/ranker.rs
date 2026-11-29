@@ -95,6 +95,16 @@ struct Shared {
     /// without taking the request lock.
     interrupt: AtomicBool,
     index: Arc<StreamingIndex>,
+    options: RankerOptions,
+}
+
+/// How the ranker behaves, fixed at construction
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RankerOptions {
+    /// The empty query matches every file, shallowest first (fewest path
+    /// components, then shortest path), like `fd` lists a directory. Off,
+    /// it matches nothing, as in the C++.
+    pub empty_query_lists_all: bool,
 }
 
 impl Shared {
@@ -130,6 +140,15 @@ impl StreamingRanker {
         results: Arc<LastWriterWins<ResultUpdate>>,
         notify: Notify,
     ) -> Self {
+        Self::with_options(index, results, notify, RankerOptions::default())
+    }
+
+    pub fn with_options(
+        index: Arc<StreamingIndex>,
+        results: Arc<LastWriterWins<ResultUpdate>>,
+        notify: Notify,
+        options: RankerOptions,
+    ) -> Self {
         let shared = Arc::new(Shared {
             request: Mutex::new(Request {
                 active: true,
@@ -139,6 +158,7 @@ impl StreamingRanker {
             request_changed: Condvar::new(),
             interrupt: AtomicBool::new(true),
             index,
+            options,
         });
         let worker = {
             let shared = shared.clone();
@@ -154,7 +174,8 @@ impl StreamingRanker {
     }
 
     /// `query` must already be lowercased ([`crate::fuzzy::lowercase_query`]).
-    /// The empty query produces no results.
+    /// The empty query produces no results, unless
+    /// [`RankerOptions::empty_query_lists_all`].
     pub fn update_query(&self, query: String) {
         self.shared.update(|r| r.query = query);
     }
@@ -203,7 +224,9 @@ struct ChunkMatch {
 type MatchesByChunk = Vec<Vec<ChunkMatch>>;
 
 /// A match anywhere in the index, as kept in the top-results heap. Ordered
-/// by score only.
+/// by score, then earlier in the index is better: equal scores keep a stable
+/// order (the empty query with `empty_query_lists_all` ties a lot), and the
+/// heap evicts the latest of the tied lowest ones.
 #[derive(Debug, Clone, Copy)]
 struct RankedMatch {
     chunk_idx: u32,
@@ -227,7 +250,9 @@ impl PartialOrd for RankedMatch {
 
 impl Ord for RankedMatch {
     fn cmp(&self, other: &Self) -> CmpOrdering {
-        self.score.total_cmp(&other.score)
+        self.score
+            .total_cmp(&other.score)
+            .then_with(|| (other.chunk_idx, other.local_idx).cmp(&(self.chunk_idx, self.local_idx)))
     }
 }
 
@@ -256,7 +281,7 @@ impl QueryState {
         if self.top.len() < self.top_capacity {
             self.top.push(Reverse(m));
         } else if let Some(mut lowest) = self.top.peek_mut()
-            && m.score > lowest.0.score
+            && m > lowest.0
         {
             // Replace the lowest-scoring match; PeekMut restores the heap
             *lowest = Reverse(m);
@@ -302,6 +327,18 @@ thread_local! {
     static SCRATCH: RefCell<Vec<ChunkMatch>> = RefCell::new(Vec::with_capacity(MAX_CHUNK_SIZE));
 }
 
+/// The empty query's score: higher for fewer path components, then for a
+/// shorter path. Exact in an `f32` (both terms stay far below 2^24).
+fn shallowness(path: &[u8]) -> f32 {
+    const MAX_LEN: usize = 4095;
+    let depth = path
+        .iter()
+        .filter(|&&b| std::path::is_separator(char::from(b)))
+        .count();
+    let len = path.len().min(MAX_LEN);
+    -((depth.min(MAX_LEN) * (MAX_LEN + 1) + len) as f32)
+}
+
 /// Collects `(local_idx, score)` matches into an exactly sized vector
 fn collect_exact(f: impl FnOnce(&mut Vec<ChunkMatch>)) -> Vec<ChunkMatch> {
     SCRATCH.with_borrow_mut(|scratch| {
@@ -320,7 +357,8 @@ struct Worker {
     /// entry's query is a prefix of the next one's, the last is current.
     /// Matching is monotonic under query extension, so a longer query only
     /// re-checks a prefix's matches; backspacing pops back to a known entry.
-    /// The empty query is an entry without matches and never a base.
+    /// The empty query is never a base (it matches nothing, or everything
+    /// with [`RankerOptions::empty_query_lists_all`]).
     stack: Vec<QueryState>,
     requested_count: usize,
     /// The chunks the cached state refers to. When its generation changes,
@@ -429,7 +467,7 @@ impl Worker {
 
     fn select_query(&mut self, query: String) {
         if query.is_empty() {
-            // The empty query shows no results; nothing is worth keeping
+            // Nothing a typed query could build on is worth keeping
             self.stack.clear();
             self.stack
                 .push(QueryState::new(query, RANKING_HEAP_CAPACITY));
@@ -473,6 +511,21 @@ impl Worker {
 
     fn score_chunks(&self, query: &str, first: usize, last: usize) -> MatchesByChunk {
         if query.is_empty() {
+            if self.shared.options.empty_query_lists_all {
+                return self.snapshot.chunks[first..last]
+                    .par_iter()
+                    .map(|chunk| {
+                        collect_exact(|out| {
+                            for (i, path) in chunk.iter().enumerate() {
+                                out.push(ChunkMatch {
+                                    local_idx: i as u16,
+                                    score: shallowness(path),
+                                });
+                            }
+                        })
+                    })
+                    .collect();
+            }
             // No results, but the chunks count as covered
             return vec![Vec::new(); last - first];
         }

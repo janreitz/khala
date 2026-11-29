@@ -9,7 +9,7 @@ use khala_core::fuzzy;
 use khala_core::index::StreamingIndex;
 use khala_core::indexer::MAX_CHUNK_SIZE;
 use khala_core::packed::PackedStrings;
-use khala_core::ranker::{ResultUpdate, StreamingRanker};
+use khala_core::ranker::{RankerOptions, ResultUpdate, StreamingRanker};
 use khala_core::slot::LastWriterWins;
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -172,15 +172,20 @@ struct Driver {
 
 impl Driver {
     fn new(index: Arc<StreamingIndex>) -> Self {
+        Self::with_options(index, RankerOptions::default())
+    }
+
+    fn with_options(index: Arc<StreamingIndex>, options: RankerOptions) -> Self {
         let slot = Arc::new(LastWriterWins::new());
         let (tx, rx) = channel();
         let tx = std::sync::Mutex::new(tx);
-        let ranker = StreamingRanker::new(
+        let ranker = StreamingRanker::with_options(
             index,
             slot.clone(),
             Arc::new(move || {
                 let _ = tx.lock().unwrap().send(());
             }),
+            options,
         );
         Self {
             ranker,
@@ -307,6 +312,45 @@ fn scroll_past_heap() {
     // A refinement created after scrolling honours the larger count too
     let update = driver.request("am", 3001, None);
     expect_matches_reference(&update, &paths, "am", 3001, "scroll then refine");
+}
+
+#[test]
+fn empty_query_lists_all_shallowest_first() {
+    let paths = make_corpus(20_000, 4);
+    let index = Arc::new(StreamingIndex::new());
+    add_chunks(&index, &paths, 0, paths.len(), 41);
+    index.mark_scan_complete();
+
+    // Fewest components, then shortest; ties in index (insertion) order
+    let mut expected = paths.clone();
+    expected.sort_by_key(|p| (p.matches('/').count(), p.len()));
+
+    let driver = Driver::with_options(
+        index,
+        RankerOptions {
+            empty_query_lists_all: true,
+        },
+    );
+    // Also past the heap's initial capacity
+    for n in [40, 1024, 1025, 3001] {
+        let update = driver.request("", n, None);
+        assert_eq!(update.total_matches, paths.len());
+        let got: Vec<&str> = update
+            .results
+            .iter()
+            .map(|r| std::str::from_utf8(&r.path).unwrap())
+            .collect();
+        assert_eq!(got, expected[..n], "n = {n}");
+    }
+    // Typed queries don't build on the empty one
+    for query in ["s", "sr", "src", "", "readme"] {
+        let update = driver.request(query, 50, None);
+        if query.is_empty() {
+            assert_eq!(update.total_matches, paths.len());
+        } else {
+            expect_matches_reference(&update, &paths, query, 50, "after empty");
+        }
+    }
 }
 
 /// After a reload, cached chunk indices refer to different chunks; extending

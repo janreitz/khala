@@ -1,6 +1,7 @@
 //! UI state. Ports `ui::State` and `ui::AppMode` from `src/ui.h`.
 
 use khala_core::actions::{Command, Item};
+use khala_core::grep::GrepUpdate;
 use khala_core::ranker::ResultUpdate;
 use std::path::PathBuf;
 
@@ -17,6 +18,8 @@ pub enum AppMode {
     AppSearch { query: String },
     /// `>` prefix: built-in and custom utility commands
     CommandSearch { query: String },
+    /// `#` prefix: file contents, searched by ripgrep (`khala_core::grep`)
+    ContentSearch { query: String },
     /// Errors are shown as items until the input changes
     Error,
 }
@@ -50,6 +53,11 @@ pub struct State {
     /// menu, and holds the progress info (files indexed, scan complete,
     /// total matches) shown in the status line.
     pub last_file_update: Option<ResultUpdate>,
+    /// Last content search update, for the status line (running, how many
+    /// matches, capped)
+    pub last_grep_update: Option<GrepUpdate>,
+    /// In content search, what each item stands for (same order)
+    pub grep_rows: Vec<crate::files::GrepRow>,
 
     pub history: Vec<String>,
     pub history_navigation: Option<HistoryNavigation>,
@@ -71,6 +79,8 @@ impl State {
             max_visible_items: 10,
             background_mode_active,
             last_file_update: None,
+            last_grep_update: None,
+            grep_rows: Vec::new(),
             history,
             history_navigation: None,
         }

@@ -9,7 +9,11 @@ khala-app = { version = "0.1.0", path = "../khala-app" }
 khala-core = { version = "0.1.0", path = "../khala-core" }
 # crossterm is used through ratatui's re-export so the versions can't diverge
 ratatui = "0.30"
+syntect = { version = "5.3.0", default-features = false, features = ["default-syntaxes", "default-themes", "regex-fancy", "parsing"] }
 unicode-width = "0.2"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [dev-dependencies]
 tempfile = "3"
