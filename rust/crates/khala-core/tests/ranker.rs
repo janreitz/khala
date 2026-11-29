@@ -5,6 +5,7 @@
 //! match count, top scores, each path really having its reported score, no
 //! duplicates, descending order.
 
+use khala_core::frecency::Boosts;
 use khala_core::fuzzy;
 use khala_core::index::StreamingIndex;
 use khala_core::indexer::MAX_CHUNK_SIZE;
@@ -519,4 +520,110 @@ fn drop_mid_scan_is_prompt() {
         "drop took {:?}",
         start.elapsed()
     );
+}
+
+fn boosts(entries: &[(&str, f32)]) -> Arc<Boosts> {
+    Arc::new(Boosts::new(entries.iter().map(|(k, b)| (k.as_bytes(), *b))).unwrap())
+}
+
+#[test]
+fn frecency_boost_lifts_picked_paths() {
+    let paths = make_corpus(20_000, 3);
+    let index = Arc::new(StreamingIndex::new());
+    add_chunks(&index, &paths, 0, paths.len(), 13);
+    index.mark_scan_complete();
+    let driver = Driver::new(index);
+
+    let query = "config";
+    let plain = driver.request(query, 50, None);
+    expect_matches_reference(&plain, &paths, query, 50, "plain");
+    let top = plain.results[0].clone();
+    // A weak match: far below the first
+    let weak = paths
+        .iter()
+        .filter_map(|p| Some((p, fuzzy::score(p.as_bytes(), query.as_bytes())?)))
+        .find(|(_, s)| *s < top.score - 40.0)
+        .map(|(p, s)| (p.clone(), s))
+        .expect("a weak match");
+    let tenth = plain.results[9].clone();
+    let tenth_path = String::from_utf8(tenth.path.clone()).unwrap();
+
+    driver.ranker.set_boosts(Some(boosts(&[
+        (tenth_path.as_str(), 20.0),
+        (weak.0.as_str(), 30.0),
+        ("/not/in/the/index", 30.0),
+    ])));
+    let boosted = driver.request(query, 50, None);
+    assert_eq!(boosted.total_matches, plain.total_matches);
+    let rank_of = |u: &ResultUpdate, p: &[u8]| u.results.iter().position(|r| r.path == p);
+    let new_rank = rank_of(&boosted, &tenth.path).unwrap();
+    assert!(new_rank < 9, "boosted to {new_rank}");
+    assert_eq!(boosted.results[new_rank].score, tenth.score + 20.0);
+    // A much better text match still wins over a boosted weak one
+    let top_rank = rank_of(&boosted, &top.path).unwrap();
+    assert!(top_rank <= 1, "{top_rank}");
+    let weak_rank = rank_of(&boosted, weak.0.as_bytes());
+    assert!(weak_rank.is_none_or(|r| r > top_rank && boosted.results[r].score == weak.1 + 30.0));
+
+    // Refinement keeps the boost
+    let refined = driver.request("configi", 50, None);
+    if let Some(r) = rank_of(&refined, &tenth.path) {
+        assert_eq!(
+            refined.results[r].score,
+            fuzzy::score(&tenth.path, b"configi").unwrap() + 20.0
+        );
+    }
+
+    // Removing the boosts restores the exact plain ranking
+    driver.ranker.set_boosts(None);
+    let again = driver.request(query, 50, None);
+    assert_eq!(again.results, plain.results);
+}
+
+#[test]
+fn boosts_for_unknown_paths_change_nothing() {
+    let paths = make_corpus(5_000, 4);
+    let index = Arc::new(StreamingIndex::new());
+    add_chunks(&index, &paths, 0, paths.len(), 14);
+    index.mark_scan_complete();
+    let driver = Driver::new(index);
+    let plain: Vec<_> = ["s", "src", "readme"]
+        .iter()
+        .map(|q| driver.request(q, 100, None).results)
+        .collect();
+    driver
+        .ranker
+        .set_boosts(Some(boosts(&[("/nowhere/src/readme", 30.0)])));
+    for (q, expected) in ["s", "src", "readme"].iter().zip(&plain) {
+        assert_eq!(&driver.request(q, 100, None).results, expected, "{q}");
+    }
+}
+
+#[test]
+fn empty_query_lists_picks_first() {
+    let paths = make_corpus(3_000, 5);
+    let index = Arc::new(StreamingIndex::new());
+    add_chunks(&index, &paths, 0, paths.len(), 15);
+    index.mark_scan_complete();
+    let driver = Driver::with_options(
+        index,
+        RankerOptions {
+            empty_query_lists_all: true,
+        },
+    );
+    let plain = driver.request("", 20, None);
+    let (a, b) = (&paths[2000], &paths[100]);
+    driver
+        .ranker
+        .set_boosts(Some(boosts(&[(a.as_str(), 5.0), (b.as_str(), 9.0)])));
+    let boosted = driver.request("", 20, None);
+    assert_eq!(boosted.results[0].path, b.as_bytes());
+    assert_eq!(boosted.results[1].path, a.as_bytes());
+    let rest: Vec<_> = plain
+        .results
+        .iter()
+        .filter(|r| r.path != a.as_bytes() && r.path != b.as_bytes())
+        .take(18)
+        .collect();
+    assert_eq!(boosted.results[2..].iter().collect::<Vec<_>>(), rest);
 }

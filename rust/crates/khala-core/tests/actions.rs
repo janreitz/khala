@@ -37,6 +37,7 @@ fn test_config(custom_actions: Vec<CustomActionDef>) -> Config {
         file_manager: "myfm".into(),
         default_shell: "mysh".into(),
         quit_on_action: true,
+        frecency: true,
         background_mode: false,
         hotkey: KeyCombo::new(Key::Space, Modifiers::ALT),
         quit_hotkey: KeyCombo::new(Key::Escape, Modifiers::NONE),

@@ -22,6 +22,7 @@
 //! - Parallelism comes from rayon's pool instead of spawning threads per
 //!   call.
 
+use crate::frecency::Boosts;
 use crate::fuzzy;
 use crate::index::{IndexSnapshot, StreamingIndex};
 use crate::indexer::MAX_CHUNK_SIZE;
@@ -80,6 +81,8 @@ const _: () = assert!(
 struct Request {
     query: String,
     requested_count: usize,
+    /// Frecency boosts added to the fuzzy scores, see [`StreamingRanker::set_boosts`]
+    boosts: Option<Arc<Boosts>>,
     active: bool,
     exit: bool,
     /// Set by every request change, cleared by the worker when it reads it
@@ -191,6 +194,17 @@ impl StreamingRanker {
             r.query = query;
             r.requested_count = count;
         });
+    }
+
+    /// Adds frecency boosts to the scores of the paths they name, or stops
+    /// (`None`). Cached results are scored again. With `None` (the default)
+    /// the scores are exactly the fuzzy scores.
+    ///
+    /// A boosted path scores [`Boosts::apply`] for a typed query; for the
+    /// empty query (with [`RankerOptions::empty_query_lists_all`]) the
+    /// boosted paths come first, by boost, before all others.
+    pub fn set_boosts(&self, boosts: Option<Arc<Boosts>>) {
+        self.shared.update(|r| r.boosts = boosts);
     }
 
     /// Stops producing updates (e.g. while in app or command search)
@@ -339,6 +353,15 @@ fn shallowness(path: &[u8]) -> f32 {
     -((depth.min(MAX_LEN) * (MAX_LEN + 1) + len) as f32)
 }
 
+/// `score` with the frecency boost for `path`, if any
+#[inline(always)]
+fn boost(boosts: Option<&Boosts>, path: &[u8], score: f32) -> f32 {
+    match boosts {
+        Some(b) => b.apply(path, score),
+        None => score,
+    }
+}
+
 /// Collects `(local_idx, score)` matches into an exactly sized vector
 fn collect_exact(f: impl FnOnce(&mut Vec<ChunkMatch>)) -> Vec<ChunkMatch> {
     SCRATCH.with_borrow_mut(|scratch| {
@@ -365,6 +388,17 @@ struct Worker {
     /// all cached state is dropped.
     snapshot: IndexSnapshot,
     last_update_complete: bool,
+    /// The boosts the cached scores include
+    boosts: Option<Arc<Boosts>>,
+}
+
+/// Whether two boost settings are the same (the same `Arc`)
+fn same_boosts(a: &Option<Arc<Boosts>>, b: &Option<Arc<Boosts>>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+        _ => false,
+    }
 }
 
 impl Worker {
@@ -381,6 +415,7 @@ impl Worker {
             requested_count: 0,
             snapshot: IndexSnapshot::default(),
             last_update_complete: false,
+            boosts: None,
         }
     }
 
@@ -401,10 +436,25 @@ impl Worker {
                 }
                 self.shared.interrupt.store(false, Ordering::Release);
                 let changed = std::mem::take(&mut request.changed);
-                changed.then(|| (request.query.clone(), request.requested_count))
+                changed.then(|| {
+                    (
+                        request.query.clone(),
+                        request.requested_count,
+                        request.boosts.clone(),
+                    )
+                })
             };
 
             let mut changed = false;
+
+            // Cached scores include the boosts: new boosts, new scores
+            if let Some((_, _, boosts)) = &request
+                && !same_boosts(boosts, &self.boosts)
+            {
+                self.boosts = boosts.clone();
+                self.stack.clear();
+                changed = true;
+            }
 
             // Cached matches identify paths by chunk index, which is only
             // meaningful within one index generation
@@ -415,7 +465,7 @@ impl Worker {
                 changed = true;
             }
 
-            if let Some((query, count)) = request {
+            if let Some((query, count, _)) = request {
                 self.requested_count = count;
                 self.select_query(query);
                 self.set_requested_count(count);
@@ -510,6 +560,7 @@ impl Worker {
     }
 
     fn score_chunks(&self, query: &str, first: usize, last: usize) -> MatchesByChunk {
+        let boosts = self.boosts.as_deref();
         if query.is_empty() {
             if self.shared.options.empty_query_lists_all {
                 return self.snapshot.chunks[first..last]
@@ -517,9 +568,14 @@ impl Worker {
                     .map(|chunk| {
                         collect_exact(|out| {
                             for (i, path) in chunk.iter().enumerate() {
+                                // Shallowness is negative, boosts positive:
+                                // picks first, like a start page
+                                let score = boosts
+                                    .and_then(|b| b.get(path))
+                                    .unwrap_or_else(|| shallowness(path));
                                 out.push(ChunkMatch {
                                     local_idx: i as u16,
-                                    score: shallowness(path),
+                                    score,
                                 });
                             }
                         })
@@ -542,7 +598,7 @@ impl Worker {
                         if let Some(score) = fuzzy::score(path, q) {
                             out.push(ChunkMatch {
                                 local_idx: i as u16,
-                                score,
+                                score: boost(boosts, path, score),
                             });
                         }
                     }
@@ -553,6 +609,7 @@ impl Worker {
 
     fn refine(&self, base: &QueryState, query: &str) -> MatchesByChunk {
         let q = query.as_bytes();
+        let boosts = self.boosts.as_deref();
         let refine_chunk = |(chunk_idx, candidates): (usize, &Vec<ChunkMatch>)| {
             if candidates.is_empty() {
                 return Vec::new();
@@ -560,10 +617,11 @@ impl Worker {
             let chunk = &self.snapshot.chunks[chunk_idx];
             collect_exact(|out| {
                 for c in candidates {
-                    if let Some(score) = fuzzy::score(chunk.get(usize::from(c.local_idx)), q) {
+                    let path = chunk.get(usize::from(c.local_idx));
+                    if let Some(score) = fuzzy::score(path, q) {
                         out.push(ChunkMatch {
                             local_idx: c.local_idx,
-                            score,
+                            score: boost(boosts, path, score),
                         });
                     }
                 }
