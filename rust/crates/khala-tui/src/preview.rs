@@ -835,19 +835,18 @@ mod tests {
             let _ = tx.send(());
         });
         previewer.request(&file);
-        // First the start of it, then the rest appended
-        rx.recv_timeout(Duration::from_secs(10)).unwrap();
-        let mut sizes = vec![];
-        loop {
-            let preview = previewer.get(&file).unwrap();
-            sizes.push(preview.lines.len());
-            if preview.complete {
-                assert_eq!(text_of(&preview.lines[..2]), ["0", "1"]);
-                break;
-            }
+        // First the start of it, then the rest appended: one update per
+        // batch. Counted rather than watched, since the worker may publish
+        // the next batch before the test looks at the first.
+        let batches = [FIRST_BATCH, FIRST_BATCH + BATCH, FIRST_BATCH + 2 * BATCH];
+        for _ in batches {
             rx.recv_timeout(Duration::from_secs(10)).unwrap();
+            let size = previewer.get(&file).unwrap().lines.len();
+            assert!(batches.contains(&size), "{size} lines");
         }
-        assert_eq!(sizes.first(), Some(&FIRST_BATCH), "{sizes:?}");
-        assert_eq!(sizes.last(), Some(&(FIRST_BATCH + 2 * BATCH)));
+        let preview = previewer.get(&file).unwrap();
+        assert!(preview.complete);
+        assert_eq!(preview.lines.len(), FIRST_BATCH + 2 * BATCH);
+        assert_eq!(text_of(&preview.lines[..2]), ["0", "1"]);
     }
 }
