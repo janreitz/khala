@@ -43,6 +43,26 @@ pub struct FileResult {
     pub score: f32,
 }
 
+/// Which kinds of index entries file search finds
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Kinds {
+    #[default]
+    All,
+    Files,
+    Dirs,
+}
+
+impl Kinds {
+    #[inline(always)]
+    fn admits(self, is_dir: bool) -> bool {
+        match self {
+            Kinds::All => true,
+            Kinds::Files => !is_dir,
+            Kinds::Dirs => is_dir,
+        }
+    }
+}
+
 /// A snapshot of file search results, sent from the ranker to the UI.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ResultUpdate {
@@ -52,6 +72,9 @@ pub struct ResultUpdate {
     /// query can still arrive after the query changed; the UI must ignore
     /// those. (The C++ adds this field but doesn't check it yet.)
     pub query: String,
+    /// The kinds these results are limited to; like `query`, results for
+    /// other kinds are stale
+    pub kinds: Kinds,
     pub scan_complete: bool,
     pub total_files: usize,
     pub processed_chunks: usize,
@@ -83,6 +106,7 @@ struct Request {
     requested_count: usize,
     /// Frecency boosts added to the fuzzy scores, see [`StreamingRanker::set_boosts`]
     boosts: Option<Arc<Boosts>>,
+    kinds: Kinds,
     active: bool,
     exit: bool,
     /// Set by every request change, cleared by the worker when it reads it
@@ -205,6 +229,12 @@ impl StreamingRanker {
     /// boosted paths come first, by boost, before all others.
     pub fn set_boosts(&self, boosts: Option<Arc<Boosts>>) {
         self.shared.update(|r| r.boosts = boosts);
+    }
+
+    /// Finds only files, only directories, or both. Cached matches are
+    /// dropped when it changes.
+    pub fn set_kinds(&self, kinds: Kinds) {
+        self.shared.update(|r| r.kinds = kinds);
     }
 
     /// Stops producing updates (e.g. while in app or command search)
@@ -390,6 +420,8 @@ struct Worker {
     last_update_complete: bool,
     /// The boosts the cached scores include
     boosts: Option<Arc<Boosts>>,
+    /// The kinds all cached matches are
+    kinds: Kinds,
 }
 
 /// Whether two boost settings are the same (the same `Arc`)
@@ -416,6 +448,7 @@ impl Worker {
             snapshot: IndexSnapshot::default(),
             last_update_complete: false,
             boosts: None,
+            kinds: Kinds::All,
         }
     }
 
@@ -441,6 +474,7 @@ impl Worker {
                         request.query.clone(),
                         request.requested_count,
                         request.boosts.clone(),
+                        request.kinds,
                     )
                 })
             };
@@ -448,10 +482,18 @@ impl Worker {
             let mut changed = false;
 
             // Cached scores include the boosts: new boosts, new scores
-            if let Some((_, _, boosts)) = &request
+            if let Some((_, _, boosts, _)) = &request
                 && !same_boosts(boosts, &self.boosts)
             {
                 self.boosts = boosts.clone();
+                self.stack.clear();
+                changed = true;
+            }
+            // Cached matches are of the old kinds
+            if let Some(&(_, _, _, kinds)) = request.as_ref()
+                && kinds != self.kinds
+            {
+                self.kinds = kinds;
                 self.stack.clear();
                 changed = true;
             }
@@ -465,7 +507,7 @@ impl Worker {
                 changed = true;
             }
 
-            if let Some((query, count, _)) = request {
+            if let Some((query, count, _, _)) = request {
                 self.requested_count = count;
                 self.select_query(query);
                 self.set_requested_count(count);
@@ -561,6 +603,7 @@ impl Worker {
 
     fn score_chunks(&self, query: &str, first: usize, last: usize) -> MatchesByChunk {
         let boosts = self.boosts.as_deref();
+        let kinds = self.kinds;
         if query.is_empty() {
             if self.shared.options.empty_query_lists_all {
                 return self.snapshot.chunks[first..last]
@@ -568,6 +611,9 @@ impl Worker {
                     .map(|chunk| {
                         collect_exact(|out| {
                             for (i, path) in chunk.iter().enumerate() {
+                                if !kinds.admits(chunk.is_dir(i)) {
+                                    continue;
+                                }
                                 // Shallowness is negative, boosts positive:
                                 // picks first, like a start page
                                 let score = boosts
@@ -595,6 +641,9 @@ impl Worker {
                 debug_assert!(chunk.len() <= MAX_CHUNK_SIZE);
                 collect_exact(|out| {
                     for (i, path) in chunk.iter().enumerate() {
+                        if !kinds.admits(chunk.is_dir(i)) {
+                            continue;
+                        }
                         if let Some(score) = fuzzy::score(path, q) {
                             out.push(ChunkMatch {
                                 local_idx: i as u16,
@@ -662,6 +711,7 @@ impl Worker {
         let update = ResultUpdate {
             results,
             query: state.query.clone(),
+            kinds: self.kinds,
             scan_complete: self.snapshot.scan_complete
                 && state.matches.len() == self.snapshot.chunks.len(),
             total_files: self.snapshot.total_files,

@@ -627,3 +627,57 @@ fn empty_query_lists_picks_first() {
         .collect();
     assert_eq!(boosted.results[2..].iter().collect::<Vec<_>>(), rest);
 }
+
+#[test]
+fn kinds_limit_results_to_files_or_dirs() {
+    use khala_core::ranker::Kinds;
+    let paths = make_corpus(5_000, 5);
+    // Every third path is a directory
+    let is_dir = |i: usize| i % 3 == 0;
+    let index = Arc::new(StreamingIndex::new());
+    for (c, block) in paths.chunks(700).enumerate() {
+        let mut chunk = PackedStrings::new();
+        for (j, p) in block.iter().enumerate() {
+            chunk.push_entry(p.as_bytes(), is_dir(c * 700 + j));
+        }
+        index.add_chunk(chunk);
+    }
+    index.mark_scan_complete();
+    let driver = Driver::new(index);
+    let n = 30;
+    for query in ["s", "src", "src/u", "sr"] {
+        for kinds in [Kinds::Dirs, Kinds::Files, Kinds::All] {
+            while driver.slot.take().is_some() {}
+            driver.ranker.set_kinds(kinds);
+            let update = driver.request(
+                query,
+                n,
+                Some(&|u: &ResultUpdate| u.kinds == kinds && u.scan_complete),
+            );
+            let wanted: Vec<&String> = paths
+                .iter()
+                .enumerate()
+                .filter(|&(i, _)| match kinds {
+                    Kinds::All => true,
+                    Kinds::Files => !is_dir(i),
+                    Kinds::Dirs => is_dir(i),
+                })
+                .map(|(_, p)| p)
+                .collect();
+            let mut scores: Vec<f32> = wanted
+                .iter()
+                .filter_map(|p| fuzzy::score(p.as_bytes(), query.as_bytes()))
+                .collect();
+            assert_eq!(update.total_matches, scores.len(), "{query} {kinds:?}");
+            scores.sort_by(|a, b| b.total_cmp(a));
+            scores.truncate(n);
+            let got: Vec<f32> = update.results.iter().map(|r| r.score).collect();
+            assert_eq!(got, scores, "{query} {kinds:?}");
+            for r in &update.results {
+                let i = paths.iter().position(|p| p.as_bytes() == r.path).unwrap();
+                assert!(kinds != Kinds::Dirs || is_dir(i));
+                assert!(kinds != Kinds::Files || !is_dir(i));
+            }
+        }
+    }
+}

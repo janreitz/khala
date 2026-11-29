@@ -1080,3 +1080,33 @@ fn source_search_without_sources_says_where_they_go() {
     assert!(items[0].title.contains("sources"), "{}", items[0].title);
     f.app.shutdown();
 }
+
+#[test]
+fn kinds_limit_file_search_to_files_or_dirs() {
+    use khala_core::ranker::Kinds;
+    let mut f = fixture(false, true, &["alpha/beta.txt", "alpha.txt"], vec![]);
+    let names = |app: &App| -> Vec<String> {
+        let mut names: Vec<String> = app
+            .state()
+            .items
+            .iter()
+            .map(|i| i.title.rsplit('/').next().unwrap().to_owned())
+            .collect();
+        names.sort();
+        names
+    };
+    type_text(&mut f.app, "alpha");
+    f.wait_until(|app| names(app) == ["alpha", "alpha.txt", "beta.txt"]);
+    f.app.set_kinds(Kinds::Dirs);
+    f.wait_until(|app| names(app) == ["alpha"]);
+    f.app.set_kinds(Kinds::Files);
+    f.wait_until(|app| names(app) == ["alpha.txt", "beta.txt"]);
+    // A late update of other kinds is dropped
+    let mut stale = f.app.state().last_file_update.clone().unwrap();
+    stale.kinds = Kinds::Dirs;
+    stale.results.truncate(1);
+    f.app.results_slot().write(stale);
+    f.app.poll_results();
+    assert_eq!(names(&f.app), ["alpha.txt", "beta.txt"]);
+    f.app.shutdown();
+}

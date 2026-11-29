@@ -59,6 +59,9 @@ pub struct State {
     pub mode: AppMode,
     /// File search finds only directories (`AppOptions::dirs_only`)
     pub dirs_only: bool,
+    /// File search finds only files, only directories, or both, see
+    /// [`crate::App::set_kinds`]
+    pub kinds: khala_core::ranker::Kinds,
 
     pub items: Vec<Item>,
     /// Index of the first visible item
@@ -109,6 +112,7 @@ impl State {
             input: String::new(),
             cursor: 0,
             dirs_only: false,
+            kinds: khala_core::ranker::Kinds::All,
             mode: AppMode::FileSearch {
                 query: String::new(),
             },

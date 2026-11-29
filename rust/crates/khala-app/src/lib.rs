@@ -299,6 +299,20 @@ impl App {
         self.group_matches
     }
 
+    /// Limits file search to files or directories, or lifts the limit.
+    /// The ranker starts over; results of the old kinds are ignored.
+    pub fn set_kinds(&mut self, kinds: khala_core::ranker::Kinds) {
+        if self.state.kinds == kinds {
+            return;
+        }
+        self.state.kinds = kinds;
+        self.ranker.set_kinds(kinds);
+        if matches!(self.state.mode, AppMode::FileSearch { .. }) {
+            self.state.selected = 0;
+            self.state.visible_offset = 0;
+        }
+    }
+
     /// One content search row per file (with all its matches), or per
     /// match. Takes effect at once.
     pub fn set_group_matches(&mut self, group: bool) {
@@ -786,7 +800,9 @@ impl App {
         let Some(update) = self.results.take() else {
             return grep_changed;
         };
-        if update.query != self.file_query || !matches!(self.state.mode, AppMode::FileSearch { .. })
+        if update.query != self.file_query
+            || update.kinds != self.state.kinds
+            || !matches!(self.state.mode, AppMode::FileSearch { .. })
         {
             return grep_changed;
         }
@@ -824,7 +840,12 @@ impl App {
             files,
             &scores,
             &self.sources,
-            &self.state.input,
+            // Source items are neither files nor directories
+            if self.state.kinds == khala_core::ranker::Kinds::All {
+                &self.state.input
+            } else {
+                ""
+            },
             &|key, score| boost(picks, || key.to_owned(), score),
         );
         self.state.items = items;
