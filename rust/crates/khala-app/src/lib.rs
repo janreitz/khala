@@ -33,6 +33,7 @@ pub mod files;
 pub mod git;
 pub mod input;
 pub mod layout;
+pub mod picks;
 pub mod sources;
 pub mod state;
 pub mod symbols;
@@ -57,7 +58,7 @@ use khala_core::sources::Sources;
 use khala_core::symbols::{SymbolIndex, usages_regex};
 use std::collections::BTreeSet;
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
@@ -83,6 +84,9 @@ pub struct AppOptions {
     /// Where history is loaded from and saved to; `None` means
     /// `platform::history_path()`.
     pub history_path: Option<PathBuf>,
+    /// The frecency pick log; `None` means `pick_log.txt` next to the
+    /// history file
+    pub picks_path: Option<PathBuf>,
     /// Desktop applications for `!` search; `None` scans the system. Tests
     /// pass `Some(vec![])` or their own list.
     pub desktop_apps: Option<Vec<ApplicationInfo>>,
@@ -129,6 +133,8 @@ pub struct App {
     /// The content query rg was last started with
     grep_query: String,
     history_path: PathBuf,
+    /// The pick log, unless frecency is off in the config
+    picks: Option<picks::Picks>,
     /// The lowercased file query the ranker was last given; results for any
     /// other query are stale
     file_query: String,
@@ -184,6 +190,13 @@ impl App {
     /// background.
     pub fn new(config: Config, options: AppOptions, notify: Notify) -> Self {
         let history_path = options.history_path.unwrap_or_else(history_path);
+        let picks = config.frecency.then(|| {
+            picks::Picks::load(
+                options
+                    .picks_path
+                    .unwrap_or_else(|| history_path.with_file_name("pick_log.txt")),
+            )
+        });
         let mut state = State::new(load_history(&history_path), options.background_mode_active);
         for error in &options.startup_errors {
             state.push_error(error);
@@ -223,6 +236,9 @@ impl App {
                 empty_query_lists_all: options.empty_query_lists_all,
             },
         );
+        if let Some(picks) = &picks {
+            ranker.set_boosts(picks.boosts());
+        }
         ranker.update_request(
             String::new(),
             layout::required_item_count(&state, state.max_visible_items),
@@ -241,6 +257,7 @@ impl App {
             grep_results,
             grep_query: String::new(),
             history_path,
+            picks,
             file_query: String::new(),
             items_are_files: false,
             relative_paths: options.relative_paths,
@@ -426,7 +443,23 @@ impl App {
         if matches!(self.state.mode, AppMode::FileSearch { .. }) && !self.state.input.is_empty() {
             self.state.history.push(self.state.input.clone());
         }
-        match process_command(command, &self.config) {
+        let pick = match command {
+            // A custom source item, run from its actions or the list
+            Command::Source(_) => self.selected_key(),
+            _ => picks::command_key(
+                command,
+                &self.state.mode,
+                &self.state.items,
+                self.state.selected,
+            ),
+        };
+        let result = process_command(command, &self.config);
+        if result.is_ok()
+            && let Some(key) = pick
+        {
+            self.record_pick(&key);
+        }
+        match result {
             Err(error) => self.push_error(&error),
             Ok(Some(effect)) => effects.push(effect),
             Ok(None) => {
@@ -521,7 +554,9 @@ impl App {
                 query: route.query.to_owned(),
                 source: route.source.clone(),
             };
-            sources::show_search(&mut self.state, &self.sources, &route);
+            sources::show_search(&mut self.state, &self.sources, &route, &|key, score| {
+                boost(&self.picks, || key.to_owned(), score)
+            });
             self.items_are_files = false;
         } else if let Some(query) = input.strip_prefix('>') {
             self.ranker.pause();
@@ -529,11 +564,17 @@ impl App {
                 query: query.to_owned(),
             };
             let query_lower = fuzzy::lowercase_query(query);
+            let picks = &self.picks;
             self.state.items = rank_all(&self.global_actions, |item| {
-                fuzzy::score(
+                let score = fuzzy::score(
                     format!("{}{}", item.title, item.description).as_bytes(),
                     &query_lower,
-                )
+                )?;
+                Some(boost(
+                    picks,
+                    || khala_core::frecency::command_key(&item.title),
+                    score,
+                ))
             });
             self.items_are_files = false;
         } else if let Some(query) = input.strip_prefix('!') {
@@ -542,13 +583,19 @@ impl App {
                 query: query.to_owned(),
             };
             let query_lower = fuzzy::lowercase_query(query);
+            let picks = &self.picks;
             let ranked = rank_top_n(
                 &self.desktop_apps,
                 |app| {
-                    fuzzy::score(
+                    let score = fuzzy::score(
                         format!("{}{}", app.name, app.description).as_bytes(),
                         &query_lower,
-                    )
+                    )?;
+                    Some(boost(
+                        picks,
+                        || khala_core::frecency::app_key(&app.name),
+                        score,
+                    ))
                 },
                 self.desktop_apps.len(),
             );
@@ -730,7 +777,14 @@ impl App {
         };
         let files = files::convert_file_results(&update.results, &self.path_roots());
         let scores: Vec<f32> = update.results.iter().map(|r| r.score).collect();
-        let (items, rows) = sources::mix(files, &scores, &self.sources, &self.state.input);
+        let picks = &self.picks;
+        let (items, rows) = sources::mix(
+            files,
+            &scores,
+            &self.sources,
+            &self.state.input,
+            &|key, score| boost(picks, || key.to_owned(), score),
+        );
         self.state.items = items;
         self.state.source_rows = rows;
     }
@@ -745,7 +799,9 @@ impl App {
             AppMode::SourceSearch { .. } => {
                 let input = self.state.input.clone();
                 if let Some(route) = sources::route(&input, self.sources.defs()) {
-                    sources::show_search(&mut self.state, &self.sources, &route);
+                    sources::show_search(&mut self.state, &self.sources, &route, &|key, score| {
+                        boost(&self.picks, || key.to_owned(), score)
+                    });
                 }
                 true
             }
@@ -799,6 +855,11 @@ impl App {
         // `refresh=0` sources list again for the next activation
         self.sources.activate();
         ensure_mixed(&self.sources);
+        // Picks age while hidden, and another khala may have added some
+        if let Some(picks) = &mut self.picks {
+            picks.reload();
+            self.ranker.set_boosts(picks.boosts());
+        }
         self.ranker
             .update_request(String::new(), self.required_count());
         self.ranker.resume();
@@ -806,6 +867,74 @@ impl App {
 
     pub fn state(&self) -> &State {
         &self.state
+    }
+
+    /// Counts a pick of `key` (see `khala_core::frecency` for the key
+    /// formats) and ranks with the new boosts. Does nothing with frecency
+    /// off.
+    pub fn record_pick(&mut self, key: &str) {
+        if let Some(picks) = &mut self.picks {
+            picks.record(key);
+            self.ranker.set_boosts(picks.boosts());
+        }
+    }
+
+    /// Counts a pick of a file or directory, for frontends that act on
+    /// files themselves (the TUI's shell integration)
+    pub fn record_path_pick(&mut self, path: &Path) {
+        if let Some(key) = khala_core::frecency::file_key(path) {
+            self.record_pick(&key);
+        }
+    }
+
+    /// Removes the selected item from the pick log and ranks without it.
+    /// Whether it was in the log.
+    pub fn forget_selected(&mut self) -> bool {
+        let Some(key) = self.selected_key() else {
+            return false;
+        };
+        let Some(picks) = &mut self.picks else {
+            return false;
+        };
+        let known = picks.forget(&key);
+        self.ranker.set_boosts(picks.boosts());
+        // App and command results are ranked here, not by the ranker
+        if known
+            && matches!(
+                self.state.mode,
+                AppMode::AppSearch { .. }
+                    | AppMode::CommandSearch { .. }
+                    | AppMode::SourceSearch { .. }
+            )
+        {
+            let selected = self.state.selected;
+            self.on_input_changed();
+            self.state.selected = selected.min(self.state.items.len().saturating_sub(1));
+            let max = self.state.max_visible_items;
+            layout::adjust_visible_range(&mut self.state, max);
+        }
+        known
+    }
+
+    /// The key the selected item is remembered by: a custom source item's
+    /// own key, else what [`picks::item_key`] says
+    pub fn selected_key(&self) -> Option<String> {
+        if let AppMode::SourceMenu { row, .. } = &self.state.mode {
+            return Some(row.key.clone());
+        }
+        if let Some(key) = self.state.item_key(self.state.selected) {
+            return Some(key.to_owned());
+        }
+        let item = self.state.selected_item()?;
+        picks::item_key(&self.state.mode, item)
+    }
+
+    /// Whether `item` is in the pick log (it was picked before), in the
+    /// current mode. False with frecency off.
+    pub fn is_picked(&self, item: &Item) -> bool {
+        self.picks.as_ref().is_some_and(|picks| {
+            picks::item_key(&self.state.mode, item).is_some_and(|key| picks.is_known(&key))
+        })
     }
 
     pub fn config(&self) -> &Config {
@@ -875,6 +1004,14 @@ fn ensure_mixed(sources: &Sources) {
         if def.mix {
             sources.ensure(i);
         }
+    }
+}
+
+/// `score` with the frecency boost for `key()`, if frecency is on
+fn boost(picks: &Option<picks::Picks>, key: impl FnOnce() -> String, score: f32) -> f32 {
+    match picks {
+        Some(picks) => picks.apply(key, score),
+        None => score,
     }
 }
 

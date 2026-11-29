@@ -74,6 +74,19 @@ pub fn source_command_for(input: &Input, state: &State) -> Option<SourceCommand>
     }
 }
 
+impl Pick {
+    /// The file or directory the pick acts on: for a cd, the directory
+    /// (a file's parent). `None` for picks that aren't paths (a commit
+    /// hash, a command line, a custom source's action).
+    pub fn target(&self) -> Option<PathBuf> {
+        match self {
+            Pick::Cd(path) if !path.is_dir() => Some(path.parent().unwrap_or(path).to_path_buf()),
+            Pick::Insert(path) | Pick::Cd(path) | Pick::Edit(path, _) => Some(path.clone()),
+            Pick::Text(_) | Pick::Command(_) | Pick::Source(_) => None,
+        }
+    }
+}
+
 /// The pick an input makes in emit/print mode, if any. `None` means the
 /// input goes to the app as usual.
 pub fn pick_for(input: &Input, state: &State) -> Option<Pick> {
@@ -148,8 +161,9 @@ pub fn render(pick: &Pick, mode: OutputMode, cwd: Option<&Path>, editor: Option<
             return format!("{}\n", command.value());
         }
         Pick::Source(command) => return format!("run\n{}", command.command_line()),
-        Pick::Cd(path) if !path.is_dir() => path.parent().unwrap_or(path).to_path_buf(),
-        Pick::Insert(path) | Pick::Cd(path) | Pick::Edit(path, _) => path.clone(),
+        Pick::Insert(_) | Pick::Cd(_) | Pick::Edit(..) => {
+            pick.target().expect("path picks have a target")
+        }
     };
     if mode == OutputMode::Print {
         return format!("{}\n", target.display());

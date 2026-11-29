@@ -290,6 +290,7 @@ fn run(
         relative_paths: app.relative_paths(),
         file_details: false,
         help: false,
+        help_scroll: 0,
         preview_hit: 0,
         group_matches: app.group_matches(),
     };
@@ -307,6 +308,8 @@ fn run(
     let paths_toggle = KeyCombo::new(Key::Letter('r'), Modifiers::CTRL);
     let details_toggle = KeyCombo::new(Key::Letter('l'), Modifiers::CTRL);
     let usages = KeyCombo::new(Key::Letter('u'), Modifiers::CTRL);
+    // Removes the selected item from the frecency pick log
+    let forget = KeyCombo::new(Key::Letter('x'), Modifiers::CTRL);
     let size = terminal.size()?;
     let mut area = Rect::new(0, 0, size.width, size.height);
     if app
@@ -388,14 +391,28 @@ fn run(
                     if input::is_interrupt(&key) {
                         return Ok(None);
                     }
-                    // The key overview: any key closes it, and does nothing else
+                    // The key overview: arrows and pages scroll it when it
+                    // doesn't fit, any other key closes it and does nothing else
                     if key.kind != KeyEventKind::Release {
                         if options.help {
-                            options.help = false;
+                            let max = view::help_max_scroll(area, options);
+                            let page = usize::from(area.height / 2).max(1);
+                            let scroll = options.help_scroll.min(max);
+                            options.help_scroll = match key.code {
+                                KeyCode::Up if max > 0 => scroll.saturating_sub(1),
+                                KeyCode::Down if max > 0 => (scroll + 1).min(max),
+                                KeyCode::PageUp if max > 0 => scroll.saturating_sub(page),
+                                KeyCode::PageDown if max > 0 => (scroll + page).min(max),
+                                _ => {
+                                    options.help = false;
+                                    0
+                                }
+                            };
                             continue;
                         }
                         if key.code == KeyCode::F(1) {
                             options.help = true;
+                            options.help_scroll = 0;
                             continue;
                         }
                     }
@@ -446,6 +463,10 @@ fn run(
                     }
                     // Symbol search: the selected symbol's usages
                     if input == Input::Key(usages) && app.search_usages() {
+                        continue;
+                    }
+                    if input == Input::Key(forget) {
+                        app.forget_selected();
                         continue;
                     }
                     if input == Input::Key(paths_toggle) {
@@ -636,6 +657,17 @@ fn main() {
     );
     restore_terminal();
     drop(terminal);
+    // The shell acts on the pick, so remember it here
+    if let Ok(Some(pick)) = &result {
+        if let Some(target) = pick.target() {
+            app.record_path_pick(&target);
+        } else if matches!(pick, Pick::Source(_))
+            && let Some(key) = app.selected_key()
+        {
+            // A custom source's action, run here or by the shell
+            app.record_pick(&key);
+        }
+    }
     app.shutdown();
     match result {
         Err(e) => {

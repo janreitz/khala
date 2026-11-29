@@ -120,13 +120,18 @@ fn row(def: &Arc<SourceDef>, item: &SourceItem) -> SourceRow {
     }
 }
 
+/// Adds the frecency boost for an item's key to its score
+pub type Boost<'a> = &'a dyn Fn(&str, f32) -> f32;
+
 /// The best (up to `limit`) items of `which` sources for `query`, best
-/// first, with their scores. An empty query keeps the sources' own order.
+/// first, with their scores. An empty query keeps the sources' own order,
+/// except that picked items (`boost` raises their score) come first.
 pub fn rank(
     sources: &Sources,
     which: &[usize],
     query: &str,
     limit: usize,
+    boost: Boost,
 ) -> Vec<(f32, Item, SourceRow)> {
     let defs = sources.defs();
     let mut all: Vec<(&Arc<SourceDef>, SourceItem)> = Vec::new();
@@ -135,16 +140,25 @@ pub fn rank(
         all.extend(status.items.iter().map(|item| (&defs[i], item.clone())));
     }
     let ranked: Vec<(usize, f32)> = if query.is_empty() {
-        (0..all.len().min(limit)).map(|i| (i, 0.0)).collect()
+        let mut boosted: Vec<(usize, f32)> = all
+            .iter()
+            .enumerate()
+            .map(|(i, (def, item))| (i, boost(&key(&def.name, item), 0.0)))
+            .collect();
+        // Stable: unpicked items keep the sources' order
+        boosted.sort_by(|a, b| b.1.total_cmp(&a.1));
+        boosted.truncate(limit);
+        boosted
     } else {
         let query = fuzzy::lowercase_query(query);
         rank_top_n(
             &all,
-            |(_, item)| {
-                fuzzy::score(
+            |(def, item)| {
+                let score = fuzzy::score(
                     format!("{} {}", item.title, item.description).as_bytes(),
                     &query,
-                )
+                )?;
+                Some(boost(&key(&def.name, item), score))
             },
             limit,
         )
@@ -160,7 +174,7 @@ pub fn rank(
 
 /// Shows the items of a source search: failed sources first, as errors,
 /// then the ranked items
-pub fn show_search(state: &mut State, sources: &Sources, route: &Route) {
+pub fn show_search(state: &mut State, sources: &Sources, route: &Route, boost: Boost) {
     let mut items = Vec::new();
     let mut rows = Vec::new();
     let mut summary = SourceSummary {
@@ -182,7 +196,7 @@ pub fn show_search(state: &mut State, sources: &Sources, route: &Route) {
             rows.push(None);
         }
     }
-    for (_, item, row) in rank(sources, &route.sources, route.query, MAX_ITEMS) {
+    for (_, item, row) in rank(sources, &route.sources, route.query, MAX_ITEMS, boost) {
         items.push(item);
         rows.push(Some(row));
     }
@@ -200,6 +214,7 @@ pub fn mix(
     file_scores: &[f32],
     sources: &Sources,
     query: &str,
+    boost: Boost,
 ) -> (Vec<Item>, Vec<Option<SourceRow>>) {
     let which: Vec<usize> = sources
         .defs()
@@ -212,7 +227,9 @@ pub fn mix(
         let rows = vec![None; files.len()];
         return (files, rows);
     }
-    let mut mixed = rank(sources, &which, query, MIX_MAX).into_iter().peekable();
+    let mut mixed = rank(sources, &which, query, MIX_MAX, boost)
+        .into_iter()
+        .peekable();
     let mut items = Vec::with_capacity(files.len() + MIX_MAX);
     let mut rows = Vec::with_capacity(files.len() + MIX_MAX);
     for (file, &score) in files.into_iter().zip(file_scores) {

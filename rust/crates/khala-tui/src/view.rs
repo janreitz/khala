@@ -48,8 +48,10 @@ pub struct ViewOptions {
     pub relative_paths: bool,
     /// Show the `ls -l`-like details of file results (Ctrl+L toggles it)
     pub file_details: bool,
-    /// The key overview is open (F1; any key closes it)
+    /// The key overview is open (F1; any key but scrolling closes it)
     pub help: bool,
+    /// The first line of the key overview shown, when it doesn't fit
+    pub help_scroll: usize,
     /// The current one of the selected content search row's matches, which
     /// the preview shows (Alt+Up/Down move it)
     pub preview_hit: usize,
@@ -267,6 +269,7 @@ pub fn help_sections(options: ViewOptions) -> Vec<(&'static str, Vec<Hint>)> {
                 .chain([
                     ("tab, \u{2192}", "all its actions (\u{2190} back)"),
                     ("ctrl+1..0", "the 1st..10th row, at once"),
+                    ("ctrl+x", "forget it (rank it as if never picked)"),
                 ])
                 .collect(),
         ),
@@ -314,9 +317,8 @@ pub fn help_sections(options: ViewOptions) -> Vec<(&'static str, Vec<Hint>)> {
     ]
 }
 
-/// The F1 overview, centred over everything
-fn draw_help(buf: &mut Buffer, area: Rect, options: ViewOptions) {
-    use ratatui::widgets::{Block, Clear, Widget};
+/// The F1 overview's columns of lines and where it goes in `area`
+fn help_layout(area: Rect, options: ViewOptions) -> (Vec<Vec<Line<'static>>>, Rect) {
     let sections = help_sections(options);
     let key_width = sections
         .iter()
@@ -390,17 +392,43 @@ fn draw_help(buf: &mut Buffer, area: Rect, options: ViewOptions) {
         width,
         height,
     );
+    (columns, rect)
+}
+
+/// How far the F1 overview can scroll in `area`: zero when it fits
+pub fn help_max_scroll(area: Rect, options: ViewOptions) -> usize {
+    let (columns, rect) = help_layout(area, options);
+    let content = columns.iter().map(Vec::len).max().unwrap_or(0);
+    content.saturating_sub(usize::from(rect.height.saturating_sub(2)))
+}
+
+/// The F1 overview, centred over everything; scrolled by
+/// `options.help_scroll` when it's taller than the screen
+fn draw_help(buf: &mut Buffer, area: Rect, options: ViewOptions) {
+    use ratatui::widgets::{Block, Clear, Widget};
+    const GAP: u16 = 3;
+    let widest = |lines: &[Line]| lines.iter().map(Line::width).max().unwrap_or(0) as u16;
+    let (columns, rect) = help_layout(area, options);
+    let max_scroll = help_max_scroll(area, options);
+    let scroll = options.help_scroll.min(max_scroll);
+    let closing = match (scroll > 0, scroll < max_scroll) {
+        (false, false) => " any key closes ",
+        (false, true) => " \u{2193} more \u{b7} any other key closes ",
+        (true, true) => " \u{2191}\u{2193} more \u{b7} any other key closes ",
+        (true, false) => " \u{2191} more \u{b7} any other key closes ",
+    };
     Clear.render(rect, buf);
     let block = Block::bordered()
         .border_style(Style::new().fg(Color::DarkGray))
         .title(" keys ")
-        .title_bottom(Line::from(" any key closes ").right_aligned());
+        .title_bottom(Line::from(closing).right_aligned());
     let inner = block.inner(rect);
     block.render(rect, buf);
     let mut x = inner.x + 1;
     let right = inner.x + inner.width;
     for column in &columns {
-        for (i, line) in column.iter().take(usize::from(inner.height)).enumerate() {
+        let shown = column.iter().skip(scroll).take(usize::from(inner.height));
+        for (i, line) in shown.enumerate() {
             buf.set_line(x, inner.y + i as u16, line, right.saturating_sub(x));
         }
         x = x.saturating_add(widest(column) + GAP).min(right);
@@ -1401,6 +1429,18 @@ mod tests {
         };
         let (rows, cursor) = screen(&fx.app, 80, 30, opts);
         let all = rows.join("\n");
+        // At 80x30 it doesn't fit: the rest is a scroll away
+        let max = help_max_scroll(Rect::new(0, 0, 80, 30), opts);
+        let (scrolled, _) = screen(
+            &fx.app,
+            80,
+            30,
+            ViewOptions {
+                help_scroll: max,
+                ..opts
+            },
+        );
+        let all_of_it = format!("{all}\n{}", scrolled.join("\n"));
         for key in [
             "alt+\u{23ce}",
             "ctrl+e",
@@ -1410,12 +1450,22 @@ mod tests {
             "pgup/pgdn",
             "ctrl+1..0",
             "esc, ctrl+c",
+            "ctrl+x",
             "ctrl+s",
         ] {
-            assert!(all.contains(key), "{key} missing:\n{all}");
+            assert!(all_of_it.contains(key), "{key} missing:\n{all_of_it}");
         }
+        if max > 0 {
+            assert!(all.contains("\u{2193} more"), "{all}");
+            assert!(
+                scrolled.join("\n").contains("\u{2191} more"),
+                "{scrolled:?}"
+            );
+        }
+        // Wide and tall enough: all of it at once
+        assert_eq!(help_max_scroll(Rect::new(0, 0, 160, 50), opts), 0);
         assert!(
-            all.contains(" keys ") && all.contains("any key closes"),
+            all.contains(" keys ") && all.contains("key closes"),
             "{all}"
         );
         // No text cursor while it's open
@@ -1582,6 +1632,7 @@ mod tests {
         relative_paths: false,
         file_details: false,
         help: false,
+        help_scroll: 0,
         preview_hit: 0,
         group_matches: false,
     };
@@ -1686,6 +1737,7 @@ mod tests {
             relative_paths: false,
             file_details: false,
             help: false,
+            help_scroll: 0,
             preview_hit: 0,
             group_matches: false,
         };

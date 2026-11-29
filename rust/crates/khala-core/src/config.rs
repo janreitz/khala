@@ -143,6 +143,11 @@ pub struct Config {
     pub file_manager: String,
     pub default_shell: String,
     pub quit_on_action: bool,
+    /// Rank results that were picked often and recently higher
+    /// (`khala_core::frecency`). Rust only, and only written when off
+    /// (`frecency=false`), so the saved file stays the
+    /// C++'s while it's on.
+    pub frecency: bool,
 
     /// Start hidden and toggle with `hotkey`. Only honoured where global
     /// hotkeys exist (X11 sessions, Windows); ignored on Wayland.
@@ -180,6 +185,7 @@ impl Default for Config {
             file_manager: "xdg-open".to_owned(),
             default_shell: if cfg!(windows) { "cmd.exe" } else { "sh" }.to_owned(),
             quit_on_action: true,
+            frecency: true,
             background_mode: true,
             hotkey: KeyCombo::new(Key::Space, Modifiers::ALT),
             quit_hotkey: KeyCombo::new(Key::Letter('q'), Modifiers::CTRL),
@@ -315,6 +321,10 @@ impl Config {
         let _ = writeln!(o, "editor={}", self.editor);
         let _ = writeln!(o, "file_manager={}", self.file_manager);
         let _ = writeln!(o, "default_shell={}\n", self.default_shell);
+        if !self.frecency {
+            o.push_str("# Rank often and recently picked results higher\n");
+            o.push_str("frecency=false\n\n");
+        }
         o.push_str("# Background mode (Windows)\n");
         o.push_str("# When enabled, app starts hidden and registers a global hotkey\n");
         let _ = writeln!(o, "background_mode={}", b(self.background_mode));
@@ -395,6 +405,7 @@ pub fn load_config_from(path: &Path, data_dir: &Path) -> ConfigLoadResult {
     cfg.editor = ini.string_or("editor", cfg.editor);
     cfg.file_manager = ini.string_or("file_manager", cfg.file_manager);
     cfg.default_shell = ini.string_or("default_shell", cfg.default_shell);
+    cfg.frecency = ini.bool_or("frecency", cfg.frecency);
 
     cfg.background_mode = ini.bool_or("background_mode", cfg.background_mode);
     cfg.hotkey = ini.hotkey("hotkey").unwrap_or(cfg.hotkey);

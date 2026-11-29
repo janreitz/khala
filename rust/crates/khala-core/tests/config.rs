@@ -73,6 +73,24 @@ fn missing_config_is_created_with_defaults() {
     assert_eq!(reloaded.config, r.config);
 }
 
+#[test]
+fn frecency_is_on_by_default_and_only_saved_when_off() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("config.ini");
+    let r = load_config_from(&path, tmp.path());
+    assert!(r.config.frecency);
+    assert!(!std::fs::read_to_string(&path).unwrap().contains("frecency"));
+
+    let mut config = r.config;
+    config.frecency = false;
+    config.save(&path).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("\nfrecency=false\n"), "{text}");
+    let reloaded = load_config_from(&path, tmp.path()).config;
+    assert!(!reloaded.frecency);
+    assert_eq!(reloaded, config);
+}
+
 #[cfg(unix)]
 mod goldens {
     use super::*;

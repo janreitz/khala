@@ -236,6 +236,21 @@ goldens follow the C++.
 - Frontends hit-test; the app model gets item indices (`khala-app`).
 - Stale ranker updates are ignored (`ranker.rs`, `khala-app`).
 - Clipboard content must survive quitting on X11/Wayland (`platform.rs`).
+- Frecency ranking (Rust only, `frecency.rs`, `khala-app/src/picks.rs`):
+  opening a file or folder, running an app or a `>` command, and the TUI's
+  `--emit`/`--print` picks are counted in `pick_log.txt` next to the
+  history (`rank \t last_used \t key`; keys are absolute paths, `app:`,
+  `command:`, `source:<name>:<id>`). Results get `8 * ln(1 + rank * decay)`
+  added to their fuzzy score, at most 30 (decay ×4 within the hour, ×2 the
+  day, ×0.5 the week, ×0.25 older); with the empty query (TUI) picks come
+  first. An empty log leaves every score untouched. The log is re-read
+  before each write and replaced by rename, so GUI and TUI can share it;
+  the GUI re-reads it on hide. TUI: Ctrl+X forgets the selected item.
+  `frecency=false` in `config.ini` turns it off (written only when off, so
+  the saved config stays the C++'s). Cost: a Bloom prefilter per match;
+  `cargo bench --bench fuzzy` shows +2% for `readme`, +17% for `a` in the
+  worst case (20% of all paths in the log); a new pick or hide rescans
+  the current query once, since the cached scores include the boosts.
 
 ## Phases and subtasks
 

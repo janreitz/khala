@@ -3,10 +3,14 @@
 //! scalar-search variant. (Phase 1B also measured nucleo-matcher: 4-10x
 //! slower, and its Unicode folding changes the match set; see rust/PLAN.md.)
 //!
+//! The `boosted` variant adds frecency boosts (`khala_core::frecency`) for
+//! 1000 picked paths of the corpus, as the ranker does per match.
+//!
 //! Criterion reports time per whole-corpus pass; divide by the path count for
 //! ns/path (throughput is reported per path).
 
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
+use khala_core::frecency::Boosts;
 use khala_core::fuzzy;
 use std::hint::black_box;
 
@@ -33,6 +37,14 @@ fn load() -> (Vec<u8>, Vec<(usize, usize)>) {
 fn bench(c: &mut Criterion) {
     let (data, spans) = load();
     let big_spans: Vec<(usize, usize)> = (0..100).flat_map(|_| spans.iter().copied()).collect();
+    // Every 5th path picked: 1000 entries, the pick log's maximum
+    let boosts = Boosts::new(
+        spans
+            .iter()
+            .step_by(5)
+            .map(|&(o, l)| (&data[o..o + l], 10.0)),
+    )
+    .unwrap();
 
     for (name, spans) in [("5k", &spans), ("500k", &big_spans)] {
         let mut g = c.benchmark_group(format!("fuzzy/{name}"));
@@ -63,6 +75,20 @@ fn bench(c: &mut Criterion) {
                         if let Some(s) = fuzzy::score_with::<false, false>(&data[o..o + l], ql) {
                             n += 1;
                             sum += s;
+                        }
+                    }
+                    black_box((n, sum))
+                })
+            });
+            g.bench_with_input(BenchmarkId::new("boosted", q), &ql, |b, ql| {
+                b.iter(|| {
+                    let mut n = 0u32;
+                    let mut sum = 0.0f32;
+                    for &(o, l) in spans.iter() {
+                        let path = &data[o..o + l];
+                        if let Some(s) = fuzzy::score(path, ql) {
+                            n += 1;
+                            sum += boosts.apply(path, s);
                         }
                     }
                     black_box((n, sum))
