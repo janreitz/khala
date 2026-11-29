@@ -340,7 +340,13 @@ impl SourceCommand {
     /// replaced by their quoted values: what `--emit` puts into the shell's
     /// command line (and history), e.g. `ssh "$ID"` -> `ssh staging-db`
     pub fn command_line(&self) -> String {
-        expand_vars(&self.shell_cmd, &self.env)
+        let line = expand_vars(&self.shell_cmd, &self.env);
+        if cfg!(windows) {
+            // cmd.exe's syntax, as in the default URL action
+            expand_percent_vars(&line, &self.env)
+        } else {
+            line
+        }
     }
 
     /// The value a `--print` of this item prints: its URL, else its id
@@ -380,6 +386,34 @@ fn var_at<'e>(rest: &str, env: &'e [(String, String)]) -> Option<(&'e str, usize
     env.iter()
         .find(|(k, _)| k == name)
         .map(|(_, v)| (v.as_str(), len))
+}
+
+/// Replaces `%NAME%` for the variables in `env` by their values, as
+/// cmd.exe does (it has no quoting to add); other `%` stay
+pub fn expand_percent_vars(cmd: &str, env: &[(String, String)]) -> String {
+    let mut out = String::with_capacity(cmd.len());
+    let mut rest = cmd;
+    while let Some(start) = rest.find('%') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        let value = after.find('%').and_then(|end| {
+            let name = &after[..end];
+            let value = env.iter().find(|(k, _)| k == name).map(|(_, v)| v)?;
+            Some((value, end))
+        });
+        match value {
+            Some((value, end)) => {
+                out.push_str(value);
+                rest = &after[end + 1..];
+            }
+            None => {
+                out.push('%');
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Replaces `$NAME`, `${NAME}` and `"$NAME"` for the variables in `env` by
@@ -883,6 +917,19 @@ mod tests {
             .iter()
             .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
             .collect()
+    }
+
+    #[test]
+    fn percent_variables_are_expanded_like_cmd() {
+        let env = [("URL".to_owned(), "https://x".to_owned())];
+        assert_eq!(
+            expand_percent_vars(r#"start "" "%URL%""#, &env),
+            r#"start "" "https://x""#
+        );
+        assert_eq!(
+            expand_percent_vars("50% %NOPE% %URL", &env),
+            "50% %NOPE% %URL"
+        );
     }
 
     #[test]

@@ -600,9 +600,15 @@ fn relative_paths_toggle_at_once() {
     let mut f = fixture(false, false, &["sub/qqzx.txt"], vec![]);
     type_text(&mut f.app, "qqzx");
     f.wait_until(|app| !app.state().items.is_empty());
-    let root = f.root();
     let title = |app: &App| app.state().items[0].title.clone();
-    assert!(title(&f.app).ends_with(&format!("{}", root.join("sub").join("qqzx.txt").display())));
+    // Absolute: more than the relative path. The index canonicalizes its
+    // roots, so on Windows the prefix may differ from `f.root()` (8.3 names)
+    let below_root = format!(
+        "{}{}",
+        std::path::MAIN_SEPARATOR,
+        std::path::Path::new("sub").join("qqzx.txt").display()
+    );
+    assert!(title(&f.app).ends_with(&below_root), "{}", title(&f.app));
     f.app.set_relative_paths(true);
     let rel = format!(
         "\u{1f4c4} {}",
@@ -610,9 +616,10 @@ fn relative_paths_toggle_at_once() {
     );
     assert_eq!(title(&f.app), rel);
     // The path itself stays absolute
-    assert_eq!(
-        f.app.state().items[0].path,
-        Some(root.join("sub").join("qqzx.txt"))
+    let path = f.app.state().items[0].path.clone().unwrap();
+    assert!(
+        path.is_absolute() && path.ends_with("sub/qqzx.txt"),
+        "{path:?}"
     );
     // New results come relative too
     type_text(&mut f.app, ".");
@@ -626,7 +633,7 @@ fn relative_paths_toggle_at_once() {
     });
     assert_eq!(title(&f.app), rel);
     f.app.set_relative_paths(false);
-    assert!(title(&f.app).ends_with(&format!("{}", root.join("sub").join("qqzx.txt").display())));
+    assert!(title(&f.app).ends_with(&below_root));
     f.app.shutdown();
 }
 
