@@ -10,6 +10,7 @@
 mod emit;
 mod input;
 mod preview;
+mod symbol_view;
 mod view;
 
 use emit::{OutputMode, Pick};
@@ -56,8 +57,9 @@ Usage: khala-tui [--bottom] [--config PATH] [--root DIR]... [--emit | --print]
   --print         print the chosen path on stdout instead of opening it
   -h, --help      show this help
 
-Lists the files below the roots, then type to search them, `>` for utility
-actions, `!` for applications.
+Lists the files below the roots, then type to search them, `#` for file
+contents, `:` for symbols (needs universal-ctags), `>` for utility actions,
+`!` for applications.
 Enter runs, Tab/Right opens the actions of a file, Esc or Ctrl+C quits.
 With --emit/--print the exit status is 0 if something was picked, else 130.";
 
@@ -294,6 +296,7 @@ fn run(
     let preview_toggle = KeyCombo::new(Key::Letter('p'), Modifiers::CTRL);
     let paths_toggle = KeyCombo::new(Key::Letter('r'), Modifiers::CTRL);
     let details_toggle = KeyCombo::new(Key::Letter('l'), Modifiers::CTRL);
+    let usages = KeyCombo::new(Key::Letter('u'), Modifiers::CTRL);
     let size = terminal.size()?;
     let mut area = Rect::new(0, 0, size.width, size.height);
     if app
@@ -401,6 +404,10 @@ fn run(
                     }
                     if input == Input::Key(details_toggle) {
                         options.file_details = !options.file_details;
+                        continue;
+                    }
+                    // Symbol search: the selected symbol's usages
+                    if input == Input::Key(usages) && app.search_usages() {
                         continue;
                     }
                     if input == Input::Key(paths_toggle) {

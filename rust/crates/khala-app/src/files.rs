@@ -109,7 +109,7 @@ fn grep_item(row: &GrepRow, group: bool) -> Item {
 /// `path` relative to the longest of `roots` that contains it. A root that
 /// is the filesystem root (`/`, `C:\`) doesn't shorten anything, so paths
 /// below it stay absolute; so do paths outside all roots.
-fn shown_path<'a>(path: &'a Path, roots: &[PathBuf]) -> &'a Path {
+pub(crate) fn shown_path<'a>(path: &'a Path, roots: &[PathBuf]) -> &'a Path {
     roots
         .iter()
         .filter(|root| root.parent().is_some())

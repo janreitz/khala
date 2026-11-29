@@ -3,6 +3,7 @@
 use khala_core::actions::{Command, Item};
 use khala_core::grep::GrepUpdate;
 use khala_core::ranker::ResultUpdate;
+use khala_core::symbols::SymbolStatus;
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -20,6 +21,8 @@ pub enum AppMode {
     CommandSearch { query: String },
     /// `#` prefix: file contents, searched by ripgrep (`khala_core::grep`)
     ContentSearch { query: String },
+    /// `:` prefix: definitions found by ctags (`khala_core::symbols`)
+    SymbolSearch { query: String },
     /// Errors are shown as items until the input changes
     Error,
 }
@@ -58,6 +61,13 @@ pub struct State {
     pub last_grep_update: Option<GrepUpdate>,
     /// In content search, what each item stands for (same order)
     pub grep_rows: Vec<crate::files::GrepRow>,
+    /// Last symbol indexing update (running, how many, errors), for the
+    /// status line
+    pub last_symbol_status: Option<SymbolStatus>,
+    /// In symbol search, how many symbols match (more than are listed)
+    pub symbol_matches: usize,
+    /// In symbol search, what each item stands for (same order)
+    pub symbol_rows: Vec<crate::symbols::SymbolRow>,
 
     pub history: Vec<String>,
     pub history_navigation: Option<HistoryNavigation>,
@@ -81,6 +91,9 @@ impl State {
             last_file_update: None,
             last_grep_update: None,
             grep_rows: Vec::new(),
+            last_symbol_status: None,
+            symbol_matches: 0,
+            symbol_rows: Vec::new(),
             history,
             history_navigation: None,
         }

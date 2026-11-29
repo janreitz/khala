@@ -91,6 +91,7 @@ fn mode_desc(mode: &AppMode) -> String {
         AppMode::CommandSearch { query } => format!("CommandSearch:{query}"),
         // Rust-only: the `#` prefix
         AppMode::ContentSearch { query } => format!("ContentSearch:{query}"),
+        AppMode::SymbolSearch { query } => format!("SymbolSearch:{query}"),
         AppMode::Error => "Error".into(),
     }
 }

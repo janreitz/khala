@@ -23,3 +23,4 @@ pub mod packed;
 pub mod platform;
 pub mod ranker;
 pub mod slot;
+pub mod symbols;
