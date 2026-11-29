@@ -321,6 +321,7 @@ fn run(
     let preview_toggle = KeyCombo::new(Key::Letter('p'), Modifiers::CTRL);
     let paths_toggle = KeyCombo::new(Key::Letter('r'), Modifiers::CTRL);
     let details_toggle = KeyCombo::new(Key::Letter('l'), Modifiers::CTRL);
+    let kinds_toggle = KeyCombo::new(Key::Letter('t'), Modifiers::CTRL);
     let usages = KeyCombo::new(Key::Letter('u'), Modifiers::CTRL);
     // Removes the selected item from the frecency pick log
     let forget = KeyCombo::new(Key::Letter('x'), Modifiers::CTRL);
@@ -469,6 +470,15 @@ fn run(
                     if input == Input::Key(group_toggle) {
                         app.set_group_matches(!app.group_matches());
                         options.group_matches = app.group_matches();
+                        continue;
+                    }
+                    if input == Input::Key(kinds_toggle) && !app.state().dirs_only {
+                        use khala_core::ranker::Kinds;
+                        app.set_kinds(match app.state().kinds {
+                            Kinds::All => Kinds::Files,
+                            Kinds::Files => Kinds::Dirs,
+                            Kinds::Dirs => Kinds::All,
+                        });
                         continue;
                     }
                     if input == Input::Key(details_toggle) {

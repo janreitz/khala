@@ -87,8 +87,8 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    fn push(&mut self, path: &Path) {
-        self.chunk.push(path_bytes(path));
+    fn push(&mut self, path: &Path, is_dir: bool) {
+        self.chunk.push_entry(path_bytes(path), is_dir);
         if self.chunk.len() >= MAX_CHUNK_SIZE {
             let full = std::mem::replace(
                 &mut self.chunk,
@@ -144,7 +144,7 @@ impl Scan<'_> {
             path.push(&name);
             let ignored = is_dir && self.ignore_dirs.contains(path.as_path());
             if !ignored && (is_dir || !self.dirs_only) {
-                emit.push(path);
+                emit.push(path, is_dir);
             }
             path.pop();
             if kind == Kind::Dir && !ignored {

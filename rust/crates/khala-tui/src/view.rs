@@ -16,6 +16,7 @@ use khala_app::{App, AppMode, State};
 use khala_core::actions::Item;
 use khala_core::grep::GrepMatch;
 use khala_core::highlight::match_positions;
+use khala_core::ranker::Kinds;
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
@@ -128,6 +129,14 @@ impl ViewOptions {
     }
 }
 
+/// `view` plus the files/dirs toggle, unless only directories are indexed
+fn file_view_hints(state: &State, mut view: Vec<Hint>, kinds: Hint) -> Vec<Hint> {
+    if !state.dirs_only {
+        view.push(kinds);
+    }
+    view
+}
+
 /// The key hints, most important first, written like agentdeck's:
 /// lowercase keys, symbols for Enter and Shift.
 /// `actions` go under the results, `view` (toggles) on the preview's hint
@@ -145,6 +154,7 @@ pub fn key_hints(state: &State, options: ViewOptions) -> Hints {
     let preview = ("ctrl+p", "preview");
     let paths = ("ctrl+r", "paths");
     let details = ("ctrl+l", "details");
+    let kinds = ("ctrl+t", "files/dirs");
     let hits = ("alt+\u{2191}\u{2193}", "matches");
     let group = (
         "ctrl+g",
@@ -162,11 +172,11 @@ pub fn key_hints(state: &State, options: ViewOptions) -> Hints {
                 ("ctrl+e", "edit"),
                 ("tab", "actions"),
             ],
-            vec![preview, paths, details],
+            file_view_hints(state, vec![preview, paths, details], kinds),
         ),
         AppMode::FileSearch { .. } => (
             vec![("\u{23ce}", "open"), ("tab", "actions")],
-            vec![preview, paths, details],
+            file_view_hints(state, vec![preview, paths, details], kinds),
         ),
         AppMode::ContentSearch { .. } if options.emit => (
             vec![
@@ -291,6 +301,7 @@ pub fn help_sections(options: ViewOptions) -> Vec<(&'static str, Vec<Hint>)> {
                 ("ctrl+p", "show/hide the preview"),
                 ("ctrl+r", "paths relative to the search root/absolute"),
                 ("ctrl+l", "show/hide file details"),
+                ("ctrl+t", "files only, directories only, both"),
             ],
         ),
         (
@@ -857,6 +868,11 @@ fn placeholder(state: &State) -> String {
     if state.dirs_only {
         return format!("Jump to {} directories...", format_file_count(files));
     }
+    match state.kinds {
+        Kinds::Files => return "Search files only...".to_owned(),
+        Kinds::Dirs => return "Search directories only...".to_owned(),
+        Kinds::All => {}
+    }
     format!(
         "Search {} files... (# contents, : symbols, > utility actions, ! applications)",
         format_file_count(files)
@@ -899,7 +915,13 @@ pub fn status_line(state: &State) -> Line<'static> {
                 }
                 text
             };
+            let only = match state.kinds {
+                Kinds::All => "",
+                Kinds::Files => "files only ",
+                Kinds::Dirs => "dirs only ",
+            };
             Line::from(vec![
+                Span::styled(only, Style::new().fg(Color::Cyan)),
                 Span::styled(icon, Style::new().fg(color)),
                 Span::styled(text, dim),
             ])
@@ -1369,6 +1391,7 @@ mod tests {
             ("ctrl+p", "preview"),
             ("ctrl+r", "paths"),
             ("ctrl+l", "details"),
+            ("ctrl+t", "files/dirs"),
         ];
         // The same labels whatever the toggles are at
         for options in [
@@ -1382,6 +1405,12 @@ mod tests {
         ] {
             assert_eq!(key_hints(&state, options).view, view);
         }
+        // Nothing to toggle when only directories are indexed
+        let dirs_only = State {
+            dirs_only: true,
+            ..state.clone()
+        };
+        assert_eq!(key_hints(&dirs_only, OPTS).view, view[..3]);
         let emit = ViewOptions { emit: true, ..OPTS };
         assert_eq!(
             key_hints(&state, emit).actions,

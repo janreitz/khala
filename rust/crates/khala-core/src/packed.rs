@@ -5,8 +5,9 @@
 //! [`crate::platform::path_bytes`]: not necessarily UTF-8 on Unix, WTF-8 on
 //! Windows.
 //!
-//! Deviation: no trailing NUL per string (the C++ keeps one for C APIs;
-//! nothing in Rust needs it).
+//! Deviations: no trailing NUL per string (the C++ keeps one for C APIs;
+//! nothing in Rust needs it). Each string carries a directory flag, so the
+//! ranker can tell files from directories without a `stat`.
 
 /// Many byte strings in one allocation.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -15,6 +16,8 @@ pub struct PackedStrings {
     /// Start of string `i` in `data`; string `i` ends where `i + 1` starts,
     /// or at `data.len()` for the last one.
     offsets: Vec<u32>,
+    /// Whether string `i` is a directory's path (one entry per string)
+    dirs: Vec<bool>,
 }
 
 impl PackedStrings {
@@ -33,12 +36,26 @@ impl PackedStrings {
         Self {
             data: Vec::with_capacity(count.saturating_mul(avg_len)),
             offsets: Vec::with_capacity(count),
+            dirs: Vec::with_capacity(count),
         }
     }
 
+    /// Adds a string that isn't a directory's path
     pub fn push(&mut self, s: &[u8]) {
+        self.push_entry(s, false);
+    }
+
+    /// Adds a path, flagged as a directory or not
+    pub fn push_entry(&mut self, s: &[u8], is_dir: bool) {
         self.offsets.push(self.next_offset());
         self.data.extend_from_slice(s);
+        self.dirs.push(is_dir);
+    }
+
+    /// Whether string `idx` was pushed as a directory. Panics if
+    /// `idx >= self.len()`.
+    pub fn is_dir(&self, idx: usize) -> bool {
+        self.dirs[idx]
     }
 
     /// Panics if `idx >= self.len()`.
@@ -69,16 +86,19 @@ impl PackedStrings {
         self.data.extend_from_slice(&other.data);
         self.offsets.reserve(other.offsets.len());
         self.offsets.extend(other.offsets.iter().map(|&o| o + base));
+        self.dirs.extend_from_slice(&other.dirs);
     }
 
     pub fn shrink_to_fit(&mut self) {
         self.data.shrink_to_fit();
         self.offsets.shrink_to_fit();
+        self.dirs.shrink_to_fit();
     }
 
     pub fn clear(&mut self) {
         self.data.clear();
         self.offsets.clear();
+        self.dirs.clear();
     }
 }
 
@@ -139,6 +159,18 @@ mod tests {
         assert_eq!(v, [&b"one"[..], b"", b"two", b"three"]);
         a.append(PackedStrings::new());
         assert_eq!(a.len(), 4);
+    }
+
+    #[test]
+    fn directory_flags_survive_append() {
+        let mut a = PackedStrings::new();
+        a.push_entry(b"/d", true);
+        a.push(b"/f");
+        let mut b = PackedStrings::new();
+        b.push_entry(b"/d/e", true);
+        a.append(b);
+        let dirs: Vec<bool> = (0..a.len()).map(|i| a.is_dir(i)).collect();
+        assert_eq!(dirs, [true, false, true]);
     }
 
     #[test]

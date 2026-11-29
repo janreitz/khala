@@ -385,3 +385,25 @@ fn dirs_only_skips_files_at_every_depth() {
     };
     assert_exact(&scan(&options), &want, "dirs only");
 }
+
+#[test]
+fn entries_are_flagged_as_directories_or_not() {
+    let dir = TempDir::new("dir_flags");
+    for d in 0..40 {
+        create_files(&dir.path().join(format!("d{d}/x")), 3, "f");
+    }
+    create_files(dir.path(), 5, "root");
+    let index = StreamingIndex::new();
+    scan_streaming(&opts(dir.path()), &index, &AtomicBool::new(false));
+    let mut snap = IndexSnapshot::default();
+    index.refresh(&mut snap);
+    let mut dirs = 0;
+    for chunk in &snap.chunks {
+        for (i, path) in chunk.iter().enumerate() {
+            let path = std::path::PathBuf::from(String::from_utf8_lossy(path).into_owned());
+            assert_eq!(chunk.is_dir(i), path.is_dir(), "{}", path.display());
+            dirs += usize::from(chunk.is_dir(i));
+        }
+    }
+    assert_eq!(dirs, 80);
+}
