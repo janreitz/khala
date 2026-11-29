@@ -707,7 +707,12 @@ fn colon_prefix_searches_symbols_with_ctags() {
     let rows = &f.app.state().symbol_rows;
     let names: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
     assert_eq!(names, ["Zqwidget", "zqwidget_new"]);
-    assert_eq!((rows[0].shown.as_str(), rows[0].hit.line), ("code.rs", 1));
+    // Symbols come from the directory khala started in (the fixture's
+    // git_dir), not the configured index root, and show relative to it
+    assert_eq!(
+        (rows[0].shown.as_str(), rows[0].hit.line),
+        ("root/code.rs", 1)
+    );
     assert_eq!(
         f.app.state().items[1].command,
         Command::OpenFileAt {

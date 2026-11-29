@@ -150,6 +150,8 @@ pub struct App {
     git: GitLens,
     git_results: Arc<LastWriterWins<GitUpdate>>,
     git_dir: PathBuf,
+    /// What symbol search (`:`) indexes, see [`symbol_roots`]
+    symbol_roots: Vec<PathBuf>,
     /// The git lens refresh whose update is awaited (older ones are dropped)
     git_generation: u64,
     /// Custom sources (`sources/*.ini`), see [`sources`]
@@ -206,6 +208,7 @@ impl App {
 
         let index = Arc::new(StreamingIndex::new());
         let results = Arc::new(LastWriterWins::new());
+        let explicit_roots = options.index_roots.clone();
         let index_roots = options
             .index_roots
             .unwrap_or_else(|| config.index_roots.clone());
@@ -218,6 +221,7 @@ impl App {
             .git_dir
             .or_else(|| std::env::current_dir().ok())
             .unwrap_or_else(|| PathBuf::from("."));
+        let symbol_roots = symbol_roots(explicit_roots.as_ref(), &git_dir);
         let sources = Sources::new(
             config.sources.clone(),
             Some(
@@ -267,6 +271,7 @@ impl App {
             git,
             git_results,
             git_dir,
+            symbol_roots,
             git_generation: 0,
             sources,
         }
@@ -347,7 +352,7 @@ impl App {
         }
         let found = index.symbols();
         let (order, total) = khala_core::symbols::rank(&found, query, symbols::MAX_ROWS);
-        let (items, rows) = symbols::convert_symbols(&found, &order, &self.path_roots());
+        let (items, rows) = symbols::convert_symbols(&found, &order, &self.symbol_roots);
         drop(found);
         self.state.items = items;
         self.state.symbol_rows = rows;
@@ -533,8 +538,10 @@ impl App {
                 query: query.to_owned(),
             };
             if self.symbols.is_none() {
-                let roots: Vec<PathBuf> = self.index_roots.iter().cloned().collect();
-                self.symbols = Some(SymbolIndex::start(&roots, Arc::clone(&self.notify)));
+                self.symbols = Some(SymbolIndex::start(
+                    &self.symbol_roots,
+                    Arc::clone(&self.notify),
+                ));
                 self.state.last_symbol_status = None;
             }
             self.refresh_symbol_items();
@@ -1047,4 +1054,48 @@ fn rank_all(items: &[Item], score: impl Fn(&Item) -> Option<f32>) -> Vec<Item> {
         .into_iter()
         .map(|(i, _)| items[i].clone())
         .collect()
+}
+
+/// Symbol search indexes the `--root` directories when given. Otherwise it
+/// indexes the project khala was started in (the enclosing git repository,
+/// or the directory itself), not the configured index roots: those are often
+/// `/` or `~`, where ctags would run for minutes and drown the project's
+/// symbols in everyone else's.
+fn symbol_roots(explicit: Option<&BTreeSet<PathBuf>>, cwd: &Path) -> Vec<PathBuf> {
+    if let Some(roots) = explicit.filter(|r| !r.is_empty()) {
+        return roots.iter().cloned().collect();
+    }
+    let project = cwd
+        .ancestors()
+        .find(|dir| dir.join(".git").exists())
+        .unwrap_or(cwd);
+    vec![project.to_path_buf()]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn symbol_roots_prefer_explicit_roots_then_the_enclosing_repo() {
+        let tmp = std::env::temp_dir().join(format!("khala-symroots-{}", std::process::id()));
+        let nested = tmp.join("repo/src/deep");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::create_dir_all(tmp.join("repo/.git")).unwrap();
+
+        assert_eq!(symbol_roots(None, &nested), vec![tmp.join("repo")]);
+        let explicit = BTreeSet::from([tmp.join("elsewhere")]);
+        assert_eq!(
+            symbol_roots(Some(&explicit), &nested),
+            vec![tmp.join("elsewhere")]
+        );
+        let outside = tmp.join("plain");
+        std::fs::create_dir_all(&outside).unwrap();
+        // No repository between `plain` and the temp dir's own ancestors is
+        // only true if the temp dir isn't inside one; skip the check then.
+        if !tmp.ancestors().any(|d| d.join(".git").exists()) {
+            assert_eq!(symbol_roots(None, &outside), vec![outside.clone()]);
+        }
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
 }
