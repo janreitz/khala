@@ -30,6 +30,7 @@
 //! - Config warnings at startup are passed in via [`AppOptions::startup_errors`].
 
 pub mod files;
+pub mod git;
 pub mod input;
 pub mod layout;
 pub mod state;
@@ -42,6 +43,7 @@ use khala_core::actions::{Command, CustomCommand, Effect, Item, global_actions, 
 use khala_core::apps::{ApplicationInfo, scan_app_infos};
 use khala_core::config::Config;
 use khala_core::fuzzy;
+use khala_core::git::{GitLens, GitUpdate};
 use khala_core::grep::{Grep, GrepUpdate};
 use khala_core::history::{load_history, save_history};
 use khala_core::index::StreamingIndex;
@@ -94,6 +96,9 @@ pub struct AppOptions {
     /// One content search row per file instead of per match, see
     /// [`App::set_group_matches`]
     pub group_matches: bool,
+    /// Where the git lens (`@`) looks for a repository; `None` means the
+    /// current directory
+    pub git_dir: Option<PathBuf>,
 }
 
 struct Indexer {
@@ -124,6 +129,11 @@ pub struct App {
     items_are_files: bool,
     relative_paths: bool,
     group_matches: bool,
+    git: GitLens,
+    git_results: Arc<LastWriterWins<GitUpdate>>,
+    git_dir: PathBuf,
+    /// The git lens refresh whose update is awaited (older ones are dropped)
+    git_generation: u64,
 }
 
 fn start_indexer(
@@ -175,6 +185,12 @@ impl App {
         let indexer = Some(start_indexer(&config, &index_roots, &index));
         let grep_results = Arc::new(LastWriterWins::new());
         let grep = Grep::new(Arc::clone(&grep_results), Arc::clone(&notify));
+        let git_results = Arc::new(LastWriterWins::new());
+        let git = GitLens::new(Arc::clone(&git_results), Arc::clone(&notify));
+        let git_dir = options
+            .git_dir
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_else(|| PathBuf::from("."));
         let ranker = StreamingRanker::with_options(
             Arc::clone(&index),
             Arc::clone(&results),
@@ -205,6 +221,10 @@ impl App {
             items_are_files: false,
             relative_paths: options.relative_paths,
             group_matches: options.group_matches,
+            git,
+            git_results,
+            git_dir,
+            git_generation: 0,
         }
     }
 
@@ -265,6 +285,7 @@ impl App {
     }
 
     pub fn handle(&mut self, input: Input) -> Vec<FrontendRequest> {
+        let selected_before = self.state.selected;
         let events = update::handle_input(&mut self.state, &input, &self.config);
         if matches!(input, Input::Viewport { .. }) {
             let max = self.state.max_visible_items;
@@ -274,6 +295,11 @@ impl App {
         let mut effects = Vec::new();
         for event in events {
             self.process_event(event, &mut requests, &mut effects);
+        }
+        if matches!(self.state.mode, AppMode::GitLens { .. }) {
+            git::skip_headers(&mut self.state, selected_before);
+            let max = self.state.max_visible_items;
+            layout::adjust_visible_range(&mut self.state, max);
         }
         for effect in effects {
             match effect {
@@ -384,6 +410,11 @@ impl App {
             self.state.last_grep_update = None;
             self.state.grep_rows.clear();
         }
+        if let Some(query) = input.strip_prefix('@') {
+            self.enter_git_lens(query);
+            return;
+        }
+        self.state.git_rows.clear();
         if let Some(query) = input.strip_prefix('>') {
             self.ranker.pause();
             self.state.mode = AppMode::CommandSearch {
@@ -446,6 +477,93 @@ impl App {
         }
     }
 
+    /// The git lens: refreshed on entering it, filtered while typing in it
+    fn enter_git_lens(&mut self, query: &str) {
+        self.ranker.pause();
+        let entering = !matches!(self.state.mode, AppMode::GitLens { .. });
+        self.state.mode = AppMode::GitLens {
+            query: query.to_owned(),
+        };
+        self.items_are_files = false;
+        if entering {
+            self.git_generation = self.git.refresh(&self.git_dir);
+        }
+        self.refresh_git_items();
+    }
+
+    /// Rebuilds the git lens items from the last update (none yet: empty)
+    fn refresh_git_items(&mut self) {
+        let AppMode::GitLens { query } = &self.state.mode else {
+            return;
+        };
+        let (items, rows) = match &self.state.last_git_update {
+            Some(update) => git::convert_git_update(update, query),
+            None => (Vec::new(), Vec::new()),
+        };
+        self.state.items = items;
+        self.state.git_rows = rows;
+        let selected = self.state.selected;
+        git::skip_headers(&mut self.state, selected);
+    }
+
+    /// Whether a git lens refresh is still running
+    pub fn git_loading(&self) -> bool {
+        self.state
+            .last_git_update
+            .as_ref()
+            .is_none_or(|u| u.generation != self.git_generation)
+    }
+
+    /// Stages the selected change if it has unstaged parts, else unstages
+    /// it; the lens refreshes after. Returns whether there was a change to
+    /// (un)stage.
+    pub fn git_toggle_stage(&mut self) -> bool {
+        if !matches!(self.state.mode, AppMode::GitLens { .. }) {
+            return false;
+        }
+        let Some(git::GitRow::Change { root, change }) =
+            self.state.git_rows.get(self.state.selected)
+        else {
+            return false;
+        };
+        self.git_generation = self.git.toggle_stage(root, change);
+        true
+    }
+
+    /// Takes the latest git lens update, if it's the one awaited
+    fn poll_git(&mut self) -> bool {
+        let Some(update) = self.git_results.take() else {
+            return false;
+        };
+        if update.generation != self.git_generation {
+            return false;
+        }
+        // Keep the selected row across a refresh (after staging) if it's
+        // still there
+        let selected_text = self
+            .state
+            .git_rows
+            .get(self.state.selected)
+            .map(git::row_text);
+        self.state.last_git_update = Some(update);
+        if !matches!(self.state.mode, AppMode::GitLens { .. }) {
+            return false;
+        }
+        self.refresh_git_items();
+        if let Some(text) = selected_text
+            && let Some(i) = self
+                .state
+                .git_rows
+                .iter()
+                .position(|r| !r.is_header() && git::row_text(r) == text)
+        {
+            self.state.selected = i;
+        }
+        let max = self.state.max_visible_items;
+        layout::adjust_visible_range(&mut self.state, max);
+        true
+    }
+
     /// Stops the scan, clears the index and scans again
     fn reload_index(&mut self) {
         if let Some(indexer) = self.indexer.take() {
@@ -463,7 +581,7 @@ impl App {
     /// applies them to the state. Returns whether the state changed (the
     /// frontend should redraw).
     pub fn poll_results(&mut self) -> bool {
-        let grep_changed = self.poll_grep();
+        let grep_changed = self.poll_grep() | self.poll_git();
         let Some(update) = self.results.take() else {
             return grep_changed;
         };
@@ -541,7 +659,8 @@ impl App {
         match &self.state.mode {
             AppMode::FileSearch { query }
             | AppMode::AppSearch { query }
-            | AppMode::CommandSearch { query } => Some(fuzzy::lowercase_query(query)),
+            | AppMode::CommandSearch { query }
+            | AppMode::GitLens { query } => Some(fuzzy::lowercase_query(query)),
             // A regex, not a fuzzy query: the preview marks the line instead
             AppMode::ContentSearch { .. } | AppMode::ContextMenu { .. } | AppMode::Error => None,
         }

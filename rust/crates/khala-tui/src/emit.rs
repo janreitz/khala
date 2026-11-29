@@ -43,11 +43,18 @@ pub enum Pick {
     Cd(PathBuf),
     /// Ctrl+E: open in `$EDITOR`, at the line of a content search match
     Edit(PathBuf, Option<u64>),
+    /// Text to put into the command line (the git lens: a commit hash)
+    Text(String),
+    /// A command line to run (the git lens: `git switch <branch>`)
+    Command(String),
 }
 
 /// The pick an input makes in emit/print mode, if any. `None` means the
 /// input goes to the app as usual.
 pub fn pick_for(input: &Input, state: &State) -> Option<Pick> {
+    if matches!(state.mode, AppMode::GitLens { .. }) {
+        return crate::git_lens::pick_for(input, state);
+    }
     if !matches!(
         state.mode,
         AppMode::FileSearch { .. } | AppMode::ContentSearch { .. }
@@ -84,7 +91,7 @@ pub fn pick_for(input: &Input, state: &State) -> Option<Pick> {
 }
 
 /// Ctrl+1..9,0 pick the 1st..10th visible item, as they run it in the GUI
-fn ctrl_digit_index(combo: KeyCombo) -> Option<usize> {
+pub(crate) fn ctrl_digit_index(combo: KeyCombo) -> Option<usize> {
     if combo.modifiers != Modifiers::CTRL {
         return None;
     }
@@ -98,7 +105,14 @@ fn ctrl_digit_index(combo: KeyCombo) -> Option<usize> {
 /// The text to print on stdout for `pick`. `cwd` makes paths below it
 /// relative; `editor` is `$EDITOR`.
 pub fn render(pick: &Pick, mode: OutputMode, cwd: Option<&Path>, editor: Option<&str>) -> String {
+    match (pick, mode) {
+        (Pick::Text(text) | Pick::Command(text), OutputMode::Print) => return format!("{text}\n"),
+        (Pick::Text(text), _) => return format!("insert\n{text} "),
+        (Pick::Command(command), _) => return format!("run\n{command}"),
+        _ => {}
+    }
     let target = match pick {
+        Pick::Text(_) | Pick::Command(_) => unreachable!("rendered above"),
         Pick::Cd(path) if !path.is_dir() => path.parent().unwrap_or(path).to_path_buf(),
         Pick::Insert(path) | Pick::Cd(path) | Pick::Edit(path, _) => path.clone(),
     };
@@ -110,6 +124,7 @@ pub fn render(pick: &Pick, mode: OutputMode, cwd: Option<&Path>, editor: Option<
         // Trailing space to type the next argument, like fzf's Ctrl+T
         Pick::Insert(_) => format!("insert\n{arg} "),
         Pick::Cd(_) => format!("run\ncd -- {arg}"),
+        Pick::Text(_) | Pick::Command(_) => unreachable!("rendered above"),
         Pick::Edit(_, line) => {
             let editor = editor.map(str::trim).filter(|e| !e.is_empty());
             // `+N` goes to line N in vi, vim, nvim, nano, emacs, micro, ...
@@ -287,6 +302,21 @@ mod tests {
             None,
         );
         assert_eq!(outside, "insert\n/etc/hosts ");
+    }
+
+    #[test]
+    fn text_and_command_picks() {
+        let text = Pick::Text("abc1234".into());
+        let command = Pick::Command("git switch main".into());
+        assert_eq!(
+            render(&text, OutputMode::Emit, None, None),
+            "insert\nabc1234 "
+        );
+        assert_eq!(
+            render(&command, OutputMode::Emit, None, None),
+            "run\ngit switch main"
+        );
+        assert_eq!(render(&text, OutputMode::Print, None, None), "abc1234\n");
     }
 
     #[test]

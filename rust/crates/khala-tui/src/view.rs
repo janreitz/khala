@@ -89,6 +89,7 @@ pub fn preview_target(state: &State) -> Option<&Path> {
             state.selected_item()?.path.as_deref()
         }
         AppMode::ContextMenu { selected_file, .. } => Some(selected_file),
+        // The lens previews diffs: see `git_lens::preview_target`
         _ => None,
     }
 }
@@ -111,7 +112,8 @@ impl ViewOptions {
         Layout::with_preview(
             area,
             self.prompt_top,
-            self.preview && preview_target(state).is_some(),
+            self.preview
+                && (preview_target(state).is_some() || crate::git_lens::has_preview(state)),
         )
     }
 }
@@ -175,6 +177,7 @@ pub fn key_hints(state: &State, options: ViewOptions) -> Hints {
         AppMode::AppSearch { .. } | AppMode::CommandSearch { .. } => {
             (vec![("\u{23ce}", "run")], vec![])
         }
+        AppMode::GitLens { .. } => crate::git_lens::key_hints(state, options.emit),
         AppMode::Error => (vec![("any key", "dismiss")], vec![]),
     };
     Hints { actions, view }
@@ -254,6 +257,13 @@ pub fn help_sections(options: ViewOptions) -> Vec<(&'static str, Vec<Hint>)> {
                     "  its previous/next match in the preview",
                 ),
                 ("ctrl+g", "  one row per file / per match"),
+                ("@", "git lens: changes, commits, branches (experimental)"),
+                (
+                    "alt+\u{2191}\u{2193}",
+                    "  the previous/next hunk in the preview",
+                ),
+                ("ctrl+d", "  the diff or the file"),
+                ("ctrl+s", "  stage/unstage the change"),
                 ("esc, ctrl+c", "quit"),
             ],
         ),
@@ -803,6 +813,7 @@ pub fn status_line(state: &State) -> Line<'static> {
         AppMode::AppSearch { .. } | AppMode::CommandSearch { .. } => {
             Line::styled(format!("{}", state.items.len()), dim)
         }
+        AppMode::GitLens { .. } => crate::git_lens::status_line(state),
         AppMode::Error => Line::default(),
     }
 }
@@ -960,8 +971,13 @@ fn draw(
         let grep_row = matches!(state.mode, AppMode::ContentSearch { .. })
             .then(|| state.grep_rows.get(index))
             .flatten();
+        let git_row = matches!(state.mode, AppMode::GitLens { .. })
+            .then(|| state.git_rows.get(index))
+            .flatten();
         let line = if let Some(row) = grep_row {
             grep_row_line(row, list_width, selected, &hint, options.group_matches)
+        } else if let Some(row) = git_row {
+            crate::git_lens::row_line(row, query, list_width, selected, &hint)
         } else {
             item_line(
                 item,
@@ -987,7 +1003,7 @@ fn draw(
             pane,
             preview,
             options.preview_scroll,
-            selected_hits(state),
+            &crate::git_lens::preview_hits(state, preview),
             options.preview_hit,
             &hints.view,
         );
@@ -1456,7 +1472,10 @@ mod tests {
         assert!(rows[6].starts_with("> alph"), "{rows:?}");
         assert_eq!(cursor, Some(Position::new(6, 6)));
         // status right-aligned in the prompt row: scan complete, matches/files
-        assert!(rows[6].ends_with(&format!("\u{2713} {total_matches}/4")), "{rows:?}");
+        assert!(
+            rows[6].ends_with(&format!("\u{2713} {total_matches}/4")),
+            "{rows:?}"
+        );
         // best match nearest the prompt, selected with a marker and a hint;
         // no file details by default
         assert!(rows[5].starts_with("> "), "{rows:?}");

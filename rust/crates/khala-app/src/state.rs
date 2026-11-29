@@ -20,6 +20,9 @@ pub enum AppMode {
     CommandSearch { query: String },
     /// `#` prefix: file contents, searched by ripgrep (`khala_core::grep`)
     ContentSearch { query: String },
+    /// `@` prefix (experimental): the changes, commits and branches of the
+    /// repository khala was started in (`crate::git`)
+    GitLens { query: String },
     /// Errors are shown as items until the input changes
     Error,
 }
@@ -58,6 +61,11 @@ pub struct State {
     pub last_grep_update: Option<GrepUpdate>,
     /// In content search, what each item stands for (same order)
     pub grep_rows: Vec<crate::files::GrepRow>,
+    /// Last git lens refresh; kept when leaving the lens, so coming back
+    /// shows it while a fresh one runs
+    pub last_git_update: Option<khala_core::git::GitUpdate>,
+    /// In the git lens, what each item stands for (same order)
+    pub git_rows: Vec<crate::git::GitRow>,
 
     pub history: Vec<String>,
     pub history_navigation: Option<HistoryNavigation>,
@@ -81,6 +89,8 @@ impl State {
             last_file_update: None,
             last_grep_update: None,
             grep_rows: Vec::new(),
+            last_git_update: None,
+            git_rows: Vec::new(),
             history,
             history_navigation: None,
         }

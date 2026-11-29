@@ -179,6 +179,19 @@ Follow-ups from Phase 1:
   processes survive quitting, custom `editor`/`file_manager`, autostart,
   Start Menu scanning, data dir lookup in the install layout.
 
+Git lens (`@`, experimental, TUI only; branch `feat/git-lens`):
+- `khala-core/src/git.rs` runs `git status --porcelain=v2 -z`, `git diff
+  --numstat -z` (staged and unstaged), `git log` and `git for-each-ref` on
+  a background thread (like grep.rs runs rg); `khala-app/src/git.rs` makes
+  the sectioned rows (headers are skipped by the selection);
+  `khala-tui/src/git_lens.rs` draws them and builds the previews (diff,
+  `git show --stat --patch`, branch log) on the preview worker, whose cache
+  is now keyed by `preview::Target` (a path or a git target).
+- Deliberately small: no commit, push, checkout UI. To remove it, delete
+  those three modules and the `GitLens` arms/hooks they're called from.
+- Not done: status markers (M, ??) on plain file search rows; the egui
+  frontend shows the rows as plain items, without previews.
+
 ## Deliberate deviations from the C++
 
 Collected from the module docs; each needs a Rust test of its own, since the

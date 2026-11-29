@@ -7,6 +7,7 @@ A lightweight application launcher and file finder for Linux (X11 and Wayland) a
 - **File search**: Default mode - search for files and directories
 - **App search**: Prefix with `!` to search for applications only
 - **Command mode**: Prefix with `>` to access utility commands
+- **Git lens** (experimental, terminal frontend `khala-tui` only): Prefix with `@` to list the changed files, recent commits and branches of the repository you're in, with the diff in the preview. Enter opens a changed file (with `--emit`: inserts its path, Ctrl+E edits it at the hunk shown); on a commit it copies or inserts the hash, on a branch it copies the name or (with `--emit`) runs `git switch`. Ctrl+S stages/unstages a change. Needs `git` on the PATH.
 - **Custom commands**: Define your own utility commands and file actions
 - **Responsive design**: Scales with your screen size
 

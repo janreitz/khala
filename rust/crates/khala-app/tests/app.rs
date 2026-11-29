@@ -128,6 +128,7 @@ fn fixture_with(
             empty_query_lists_all: false,
             relative_paths: false,
             group_matches: false,
+            git_dir: Some(dir.path().to_path_buf()),
         },
         notify,
     );
@@ -671,5 +672,130 @@ fn hash_prefix_searches_contents_with_rg() {
             .first()
             .is_some_and(|i| i.title.ends_with("notes.txt"))
     });
+    f.app.shutdown();
+}
+
+/// Runs git in `dir` ignoring the user's and system's config
+fn git_in(dir: &std::path::Path, args: &[&str]) -> bool {
+    std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.name=T", "-c", "user.email=t@example.com"])
+        .args([
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "init.defaultBranch=main",
+        ])
+        .args(args)
+        .env(
+            "GIT_CONFIG_GLOBAL",
+            if cfg!(windows) { "NUL" } else { "/dev/null" },
+        )
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+#[test]
+fn git_lens_lists_the_repository() {
+    let mut f = fixture(false, false, &["tracked.txt"], vec![]);
+    let repo = f.dir.path().to_path_buf();
+    if !git_in(&repo, &["init", "-q"]) {
+        eprintln!("git not usable, skipping");
+        return;
+    }
+    assert!(git_in(&repo, &["add", "root/tracked.txt"]));
+    assert!(git_in(&repo, &["commit", "-q", "-m", "Add tracked"]));
+    std::fs::write(f.root().join("tracked.txt"), "changed\n").unwrap();
+
+    type_text(&mut f.app, "@");
+    assert_eq!(
+        f.app.state().mode,
+        AppMode::GitLens {
+            query: String::new()
+        }
+    );
+    f.wait_until(|app| !app.git_loading());
+    let titles: Vec<String> = f
+        .app
+        .state()
+        .items
+        .iter()
+        .map(|i| i.title.clone())
+        .collect();
+    assert!(titles[0].starts_with("CHANGES"), "{titles:?}");
+    assert!(
+        titles.contains(&"M root/tracked.txt".to_owned()),
+        "{titles:?}"
+    );
+    assert!(
+        titles.iter().any(|t| t.ends_with(" Add tracked")),
+        "{titles:?}"
+    );
+    assert!(titles.contains(&"* main".to_owned()), "{titles:?}");
+    // The header isn't selected
+    assert_eq!(f.app.state().selected, 1);
+
+    // Filtering doesn't run git again
+    type_text(&mut f.app, "add trac");
+    let titles: Vec<&str> = f
+        .app
+        .state()
+        .items
+        .iter()
+        .map(|i| i.title.as_str())
+        .collect();
+    assert_eq!(titles[0], "RECENT COMMITS (1)");
+    assert_eq!(f.app.state().selected, 1);
+    assert!(matches!(
+        f.app.state().items[1].command,
+        Command::CopyText(_)
+    ));
+
+    // Staging refreshes: the change is now staged
+    for _ in 0.."add trac".len() {
+        f.app.handle(key(Key::Backspace));
+    }
+    type_text(&mut f.app, "tracked");
+    assert!(f.app.git_toggle_stage());
+    f.wait_until(|app| !app.git_loading());
+    let staged = match &f.app.state().git_rows[f.app.state().selected] {
+        khala_app::git::GitRow::Change { change, .. } => change.clone(),
+        other => panic!("{other:?}"),
+    };
+    assert!(staged.is_staged() && !staged.is_unstaged(), "{staged:?}");
+    f.app.shutdown();
+}
+
+#[test]
+fn git_lens_outside_a_repository_says_so() {
+    let mut f = fixture(false, false, &[], vec![]);
+    if std::process::Command::new("git")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        return;
+    }
+    // The temp directory could be inside a repository after all
+    let inside = std::process::Command::new("git")
+        .arg("-C")
+        .arg(f.dir.path())
+        .args(["rev-parse", "--git-dir"])
+        .output()
+        .is_ok_and(|o| o.status.success());
+    if inside {
+        return;
+    }
+    type_text(&mut f.app, "@");
+    f.wait_until(|app| !app.git_loading());
+    let items = &f.app.state().items;
+    assert_eq!(items.len(), 1);
+    assert!(
+        items[0].title.contains("not a git repository"),
+        "{}",
+        items[0].title
+    );
     f.app.shutdown();
 }

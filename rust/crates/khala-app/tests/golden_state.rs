@@ -65,6 +65,8 @@ fn command_index(c: &Command) -> usize {
         Command::Custom(_) => 11,
         // Rust-only: content search matches
         Command::OpenFileAt { .. } => 12,
+        // Rust-only: the git lens
+        Command::CopyText(_) => 13,
     }
 }
 
@@ -91,6 +93,8 @@ fn mode_desc(mode: &AppMode) -> String {
         AppMode::CommandSearch { query } => format!("CommandSearch:{query}"),
         // Rust-only: the `#` prefix
         AppMode::ContentSearch { query } => format!("ContentSearch:{query}"),
+        // Rust-only: the `@` prefix
+        AppMode::GitLens { query } => format!("GitLens:{query}"),
         AppMode::Error => "Error".into(),
     }
 }
