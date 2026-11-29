@@ -64,6 +64,7 @@ fn main() {
         roots: vec![root.into()],
         ignore_dirs: ["/proc".into()].into(),
         ignore_dir_names: IGNORE_DIR_NAMES.iter().map(Into::into).collect(),
+        ..Default::default()
     };
 
     let mut index = Arc::new(StreamingIndex::new());

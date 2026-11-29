@@ -61,6 +61,8 @@ pub(crate) struct Picks {
     path: PathBuf,
     log: PickLog,
     boosts: Option<Arc<Boosts>>,
+    /// Gets no boost, see [`Picks::without_boost`]
+    unboosted: Option<String>,
 }
 
 impl Picks {
@@ -69,6 +71,7 @@ impl Picks {
             path,
             log: PickLog::new(),
             boosts: None,
+            unboosted: None,
         };
         picks.reload();
         picks
@@ -80,8 +83,24 @@ impl Picks {
         self.set_log(PickLog::load(&self.path));
     }
 
+    /// Ranks `key` like it was never picked. A directory jumper does this
+    /// for the directory it's started in: going there is pointless, yet as
+    /// the most recent visit it would come first.
+    pub fn without_boost(mut self, key: String) -> Self {
+        self.unboosted = Some(key);
+        let log = std::mem::take(&mut self.log);
+        self.set_log(log);
+        self
+    }
+
     fn set_log(&mut self, log: PickLog) {
-        self.boosts = log.boosts(frecency::now()).map(Arc::new);
+        let now = frecency::now();
+        self.boosts = Boosts::new(
+            log.iter()
+                .filter(|(key, _)| self.unboosted.as_deref() != Some(*key))
+                .map(|(key, entry)| (key.as_bytes(), frecency::boost(entry.frecency(now)))),
+        )
+        .map(Arc::new);
         self.log = log;
     }
 
@@ -191,5 +210,19 @@ mod tests {
             command_key(&Command::RemoveFile("/d".into()), &files, &[], 0),
             None
         );
+    }
+
+    #[test]
+    fn an_unboosted_key_ranks_like_it_was_never_picked() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pick_log.txt");
+        for key in ["/here", "/there"] {
+            frecency::record_in_file(&path, key, frecency::now()).1.unwrap();
+        }
+        let picks = Picks::load(path).without_boost("/here".into());
+        assert_eq!(picks.apply(|| "/here".into(), 1.0), 1.0);
+        assert!(picks.apply(|| "/there".into(), 1.0) > 1.0);
+        // Still known, so ctrl+x can forget it
+        assert!(picks.is_known("/here"));
     }
 }

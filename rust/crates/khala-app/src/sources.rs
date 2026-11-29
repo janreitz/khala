@@ -191,9 +191,7 @@ pub fn show_search(
                 "No custom sources yet: add .ini files to {}",
                 sources_dir.display()
             ),
-            description:
-                "The README's \"Custom Sources\" section and the samples in sources/ show how"
-                    .into(),
+            description: "The README's \"Custom Sources\" section shows how".into(),
             path: None,
             command: Command::Noop,
             hotkey: None,

@@ -35,6 +35,9 @@ pub struct ScanOptions {
     pub ignore_dirs: BTreeSet<PathBuf>,
     /// Directory names skipped wherever they occur, e.g. `.git`
     pub ignore_dir_names: BTreeSet<OsString>,
+    /// Index only directories (and links to them), not files: for a
+    /// directory jumper, where files would only be noise
+    pub dirs_only: bool,
 }
 
 /// What a directory entry is, as far as the index cares
@@ -104,6 +107,7 @@ impl<'a> Emitter<'a> {
 struct Scan<'a> {
     ignore_dirs: &'a BTreeSet<PathBuf>,
     ignore_dir_names: &'a BTreeSet<OsString>,
+    dirs_only: bool,
     index: &'a StreamingIndex,
     stop: &'a AtomicBool,
 }
@@ -139,7 +143,7 @@ impl Scan<'_> {
             }
             path.push(&name);
             let ignored = is_dir && self.ignore_dirs.contains(path.as_path());
-            if !ignored {
+            if !ignored && (is_dir || !self.dirs_only) {
                 emit.push(path);
             }
             path.pop();
@@ -200,6 +204,7 @@ pub fn scan_streaming(options: &ScanOptions, index: &StreamingIndex, stop: &Atom
     let scan = Scan {
         ignore_dirs: &options.ignore_dirs,
         ignore_dir_names: &options.ignore_dir_names,
+        dirs_only: options.dirs_only,
         index,
         stop,
     };

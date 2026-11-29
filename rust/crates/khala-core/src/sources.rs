@@ -878,18 +878,6 @@ mod tests {
         assert_eq!(item.path, Some(home.join("work")));
     }
 
-    #[test]
-    fn shipped_sources_parse() {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../sources");
-        let mut warnings = Vec::new();
-        let sources = load_sources(&[dir], "sh", &mut warnings);
-        assert!(warnings.is_empty(), "{warnings:?}");
-        let names: Vec<_> = sources.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(names, ["bookmarks", "projects", "ssh", "tmux"]);
-        // Continued lines are joined
-        assert!(sources.iter().all(|s| !s.list_cmd.contains('\n')));
-    }
-
     fn env(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
         pairs
             .iter()

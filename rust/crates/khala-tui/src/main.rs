@@ -47,12 +47,18 @@ use view::{Layout, ViewOptions};
 const USAGE: &str = "\
 khala-tui: keyboard-driven file and app launcher for the terminal
 
-Usage: khala-tui [--bottom] [--config PATH] [--root DIR]... [--emit | --print]
+Usage: khala-tui [--bottom] [--config PATH] [--root DIR]... [--dirs]
+                 [--emit | --print]
+       khala-tui --record DIR
 
   --bottom        prompt at the bottom, best match nearest it (like fzf);
                   by default it's at the top, best match first
   --config PATH   use this config file instead of the default
   --root DIR      index DIR instead of the configured roots (repeatable)
+  --dirs          find only directories, the most visited first; with
+                  --emit, Enter cds there (\"run\" + command)
+  --record DIR    count a visit of DIR for the ranking and exit (for a
+                  shell's chpwd hook: every cd makes it rank higher)
   --emit          report the chosen file on stdout for a shell widget:
                     Enter      insert its path   (\"insert\" + path)
                     Alt+Enter  cd to it/its dir  (\"run\" + command)
@@ -73,6 +79,8 @@ struct Args {
     config: Option<PathBuf>,
     roots: Vec<PathBuf>,
     output: OutputMode,
+    dirs: bool,
+    record: Option<PathBuf>,
 }
 
 fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Args>, String> {
@@ -81,6 +89,8 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Args>, St
         config: None,
         roots: Vec::new(),
         output: OutputMode::Run,
+        dirs: false,
+        record: None,
     };
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
@@ -102,6 +112,10 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Args>, St
                     return Err("--emit and --print exclude each other".into());
                 }
                 parsed.output = mode;
+            }
+            "--dirs" => parsed.dirs = true,
+            "--record" => {
+                parsed.record = Some(args.next().ok_or("--record needs a directory")?.into());
             }
             "-h" | "--help" => return Ok(None),
             other => return Err(format!("unknown argument: {other}")),
@@ -567,6 +581,9 @@ fn main() {
             std::process::exit(2);
         }
     };
+    if let Some(dir) = &args.record {
+        std::process::exit(record_visit(dir, args.config.as_deref()));
+    }
     let tty = match open_tty() {
         Ok(tty) if tty.is_terminal() => tty,
         _ => {
@@ -598,6 +615,7 @@ fn main() {
             index_roots,
             // A shell picker starts out listing what's there, like fd | fzf
             empty_query_lists_all: true,
+            dirs_only: args.dirs,
             relative_paths: true,
             group_matches: true,
             // The repository of the one root (the shell widget's $PWD),
@@ -657,6 +675,11 @@ fn main() {
     );
     restore_terminal();
     drop(terminal);
+    // A directory jumper's Enter goes there
+    let result = match result {
+        Ok(Some(Pick::Insert(path))) if args.dirs => Ok(Some(Pick::Cd(path))),
+        other => other,
+    };
     // The shell acts on the pick, so remember it here
     if let Ok(Some(pick)) = &result {
         if let Some(target) = pick.target() {
@@ -736,6 +759,31 @@ fn resolve_roots(roots: &[PathBuf]) -> Result<Option<BTreeSet<PathBuf>>, String>
         .map(Some)
 }
 
+/// `--record DIR`: counts a visit of DIR in the pick log, as if it had been
+/// picked, unless frecency is off in the config. Quiet on purpose: it runs
+/// on every `cd`. Returns the exit status.
+fn record_visit(dir: &std::path::Path, config: Option<&std::path::Path>) -> i32 {
+    let config_path = config.map_or_else(Config::default_path, std::path::Path::to_path_buf);
+    // Not load_config: that writes a default config, which a hook shouldn't
+    if config_path.exists() && !load_config(&config_path).config.frecency {
+        return 0;
+    }
+    let Ok(dir) = std::fs::canonicalize(dir) else {
+        return 1;
+    };
+    let Some(key) = khala_core::frecency::file_key(&dir) else {
+        return 1;
+    };
+    let path = khala_core::frecency::default_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    match khala_core::frecency::record_in_file(&path, &key, khala_core::frecency::now()).1 {
+        Ok(()) => 0,
+        Err(_) => 1,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -766,6 +814,11 @@ mod tests {
         assert!(args(&["--help"]).unwrap().is_none());
         assert!(args(&["--config"]).is_err());
         assert!(args(&["--nope"]).is_err());
+        let a = args(&["--emit", "--dirs"]).unwrap().unwrap();
+        assert!(a.dirs && a.record.is_none());
+        let a = args(&["--record", "/tmp"]).unwrap().unwrap();
+        assert_eq!(a.record, Some(PathBuf::from("/tmp")));
+        assert!(args(&["--record"]).is_err());
     }
 
     #[test]

@@ -14,10 +14,19 @@
 # Widgets (bind them in .zshrc):
 #   khala-pick        search below $PWD
 #   khala-pick-roots  search the index_roots from khala's config
+#   khala-jump        jump to a directory: the most visited ones first,
+#                     Enter cds there
 #
 #     source /path/to/khala.zsh
 #     bindkey '\ef' khala-pick
 #     bindkey '\eF' khala-pick-roots
+#     bindkey '\ej' khala-jump
+#
+# Sourcing it also adds a chpwd hook that counts every directory you enter
+# (however: cd, a jump, a tool that changes it) in khala's pick log, so the
+# places you work in rank first everywhere in khala, like zoxide. $HOME is
+# left out: every terminal starts there. Set KHALA_RECORD_CD=0 to turn it
+# off.
 
 : "${KHALA_TUI:=khala-tui}"
 
@@ -59,8 +68,18 @@ _khala_pick() {
 
 khala-pick() { _khala_pick --root "$PWD" }
 khala-pick-roots() { _khala_pick }
+khala-jump() { _khala_pick --dirs }
 
 if [[ -o zle ]]; then
 	zle -N khala-pick
 	zle -N khala-pick-roots
+	zle -N khala-jump
 fi
+
+# In the background (&!: no job messages), so cd never waits for it
+_khala_record_cd() {
+	[[ ${KHALA_RECORD_CD:-1} != 0 && $PWD != $HOME ]] || return 0
+	"$KHALA_TUI" --record "$PWD" >/dev/null 2>&1 &!
+}
+autoload -Uz add-zsh-hook
+add-zsh-hook chpwd _khala_record_cd

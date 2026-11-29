@@ -251,6 +251,10 @@ goldens follow the C++.
   `cargo bench --bench fuzzy` shows +2% for `readme`, +17% for `a` in the
   worst case (20% of all paths in the log); a new pick or hide rescans
   the current query once, since the cached scores include the boosts.
+  `khala-tui --record DIR` counts a visit without a UI; `shell/khala.zsh`
+  runs it in the background from a chpwd hook (skipping `$HOME`), so cds
+  outside khala rank too. `--dirs` indexes directories only
+  (`ScanOptions::dirs_only`) and makes Enter cd: a zoxide-like jumper.
 
 ## Phases and subtasks
 

@@ -7,10 +7,11 @@ A lightweight application launcher and file finder for Linux (X11 and Wayland) a
 - **File search**: Default mode - search for files and directories
 - **App search**: Prefix with `!` to search for applications only
 - **Command mode**: Prefix with `>` to access utility commands
-- **Symbol search** (Rust TUI, `khala-tui`): Prefix with `:` to search definitions (functions, types, constants, fields...) below the search roots. Needs [universal-ctags](https://github.com/universal-ctags/ctags) (`apt install universal-ctags`, `dnf install ctags`); the symbols are indexed once per session when `:` is first typed. `ctrl+e` (with `--emit`) edits at the definition, `ctrl+u` searches its usages with `#`.
+- **Symbol search** (Rust TUI, `khala-tui`): Prefix with `:` to search definitions (functions, types, constants, fields...) of the git repository you're in (or the current directory, or the `--root` directories). Needs [universal-ctags](https://github.com/universal-ctags/ctags) (`apt install universal-ctags`, `dnf install ctags`); the symbols are indexed once per session when `:` is first typed. `ctrl+e` (with `--emit`) edits at the definition, `ctrl+u` searches its usages with `#`.
 - **Git lens** (experimental, terminal frontend `khala-tui` only): Prefix with `@` to list the changed files, recent commits and branches of the repository you're in, with the diff in the preview. Enter opens a changed file (with `--emit`: inserts its path, Ctrl+E edits it at the hunk shown); on a commit it copies or inserts the hash, on a branch it copies the name or (with `--emit`) runs `git switch`. Ctrl+S stages/unstages a change. Needs `git` on the PATH.
+- **Directory jumping** (Rust TUI, zsh): `shell/khala.zsh` counts every directory you `cd` into (`khala-tui --record DIR` from a chpwd hook), so the places you work in rank first in every khala search, like zoxide. Its `khala-jump` widget (`bindkey '\ej' khala-jump`) runs `khala-tui --emit --dirs`: directories only, the most visited first, Enter cds there.
 - **Custom commands**: Define your own utility commands and file actions
-- **Custom sources** (Rust frontends): Search SSH hosts, tmux sessions, projects, bookmarks, ... with `;`, from any shell command that prints JSON lines
+- **Custom sources** (Rust frontends): Search anything a shell command can list (SSH hosts, tmux sessions, bookmarks, ...) with `;`, from any shell command that prints JSON lines
 - **Responsive design**: Scales with your screen size
 
 ## Usage
@@ -140,7 +141,7 @@ color=green
 - Enter on an item without a path: `khala-tui` runs the action in the terminal (so `ssh` and `tmux attach` work); with `--emit` it is put on the command line with the values filled in (`ssh staging-db`), so it lands in your history; the GUI runs it detached, so there an action should open its own window. Items without an action open their `url`, or copy their title. Tab shows the actions: run, copy title/URL/id.
 - Each item has a stable key, `source:<file name>:<id or title>`.
 
-The `sources` directory has samples that are installed to the data dir like the commands: SSH hosts from `~/.ssh/config`, tmux sessions, git projects below your home directory and Firefox bookmarks (needs `sqlite3`). They list nothing where the tool or file is missing. Copy one to `~/.config/khala/sources/` to change it, or put `enabled=false` in a file of the same name to turn it off.
+Sources in the data dir (`share/khala/sources/`, next to the commands) are loaded too; put `enabled=false` in a file of the same name in `~/.config/khala/sources/` to turn one off.
 
 ### Themes
 

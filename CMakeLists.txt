@@ -375,8 +375,5 @@ target_compile_definitions(parity_bench PRIVATE
 install(TARGETS khala DESTINATION bin)
 install(DIRECTORY commands/
         DESTINATION ${CMAKE_INSTALL_DATADIR}/khala/commands)
-# Custom sources are read by the Rust frontends (rust/crates/khala-core/src/sources.rs)
-install(DIRECTORY sources/
-        DESTINATION ${CMAKE_INSTALL_DATADIR}/khala/sources)
 install(DIRECTORY themes/
         DESTINATION ${CMAKE_INSTALL_DATADIR}/khala/themes)

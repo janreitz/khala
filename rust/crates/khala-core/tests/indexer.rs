@@ -364,3 +364,24 @@ fn stop_flag_stops_promptly_and_completes() {
     });
     assert!(index.is_scan_complete());
 }
+
+#[test]
+fn dirs_only_skips_files_at_every_depth() {
+    let dir = TempDir::new("dirs_only");
+    let mut want = BTreeSet::new();
+    // Deep enough that both the breadth-first expansion and the workers'
+    // depth-first scan emit some of them
+    for d in 0..40 {
+        let sub = dir.path().join(format!("d{d}"));
+        let deep = sub.join("x/y");
+        create_files(&deep, 3, "f");
+        create_files(&sub, 2, "top");
+        want.extend([sub.clone(), sub.join("x"), deep]);
+    }
+    create_files(dir.path(), 5, "root");
+    let options = ScanOptions {
+        dirs_only: true,
+        ..opts(dir.path())
+    };
+    assert_exact(&scan(&options), &want, "dirs only");
+}

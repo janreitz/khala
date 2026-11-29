@@ -127,6 +127,7 @@ fn fixture_with(
             startup_errors: vec![],
             index_roots: None,
             empty_query_lists_all: false,
+            dirs_only: false,
             relative_paths: false,
             group_matches: false,
             git_dir: Some(dir.path().to_path_buf()),

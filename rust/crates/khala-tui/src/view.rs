@@ -854,6 +854,9 @@ fn placeholder(state: &State) -> String {
         .last_file_update
         .as_ref()
         .map_or(0, |update| update.total_files);
+    if state.dirs_only {
+        return format!("Jump to {} directories...", format_file_count(files));
+    }
     format!(
         "Search {} files... (# contents, : symbols, > utility actions, ! applications)",
         format_file_count(files)

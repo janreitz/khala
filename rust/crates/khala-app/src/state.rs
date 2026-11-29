@@ -57,6 +57,8 @@ pub struct State {
     /// Byte offset into `input`, always on a char boundary
     pub cursor: usize,
     pub mode: AppMode,
+    /// File search finds only directories (`AppOptions::dirs_only`)
+    pub dirs_only: bool,
 
     pub items: Vec<Item>,
     /// Index of the first visible item
@@ -106,6 +108,7 @@ impl State {
         Self {
             input: String::new(),
             cursor: 0,
+            dirs_only: false,
             mode: AppMode::FileSearch {
                 query: String::new(),
             },

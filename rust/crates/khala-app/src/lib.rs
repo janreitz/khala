@@ -98,6 +98,8 @@ pub struct AppOptions {
     /// With an empty query, list all indexed files (shallowest first)
     /// instead of nothing
     pub empty_query_lists_all: bool,
+    /// File search finds only directories, see [`ScanOptions::dirs_only`]
+    pub dirs_only: bool,
     /// Show file results relative to the index root they're in, see
     /// [`App::set_relative_paths`]
     pub relative_paths: bool,
@@ -152,6 +154,8 @@ pub struct App {
     git_dir: PathBuf,
     /// What symbol search (`:`) indexes, see [`symbol_roots`]
     symbol_roots: Vec<PathBuf>,
+    /// Kept for re-indexing, see [`AppOptions::dirs_only`]
+    dirs_only: bool,
     /// The git lens refresh whose update is awaited (older ones are dropped)
     git_generation: u64,
     /// Custom sources (`sources/*.ini`), see [`sources`]
@@ -161,12 +165,14 @@ pub struct App {
 fn start_indexer(
     config: &Config,
     roots: &BTreeSet<PathBuf>,
+    dirs_only: bool,
     index: &Arc<StreamingIndex>,
 ) -> Indexer {
     let options = ScanOptions {
         roots: roots.iter().cloned().collect(),
         ignore_dirs: config.ignore_dirs.clone(),
         ignore_dir_names: config.ignore_dir_names.iter().map(OsString::from).collect(),
+        dirs_only,
     };
     let stop = Arc::new(AtomicBool::new(false));
     let handle = {
@@ -193,13 +199,19 @@ impl App {
     pub fn new(config: Config, options: AppOptions, notify: Notify) -> Self {
         let history_path = options.history_path.unwrap_or_else(history_path);
         let picks = config.frecency.then(|| {
-            picks::Picks::load(
+            let picks = picks::Picks::load(
                 options
                     .picks_path
                     .unwrap_or_else(|| history_path.with_file_name("pick_log.txt")),
-            )
+            );
+            let cwd = std::env::current_dir().and_then(std::fs::canonicalize);
+            match cwd.ok().as_deref().and_then(khala_core::frecency::file_key) {
+                Some(cwd) if options.dirs_only => picks.without_boost(cwd),
+                _ => picks,
+            }
         });
         let mut state = State::new(load_history(&history_path), options.background_mode_active);
+        state.dirs_only = options.dirs_only;
         for error in &options.startup_errors {
             state.push_error(error);
         }
@@ -212,7 +224,12 @@ impl App {
         let index_roots = options
             .index_roots
             .unwrap_or_else(|| config.index_roots.clone());
-        let indexer = Some(start_indexer(&config, &index_roots, &index));
+        let indexer = Some(start_indexer(
+            &config,
+            &index_roots,
+            options.dirs_only,
+            &index,
+        ));
         let grep_results = Arc::new(LastWriterWins::new());
         let grep = Grep::new(Arc::clone(&grep_results), Arc::clone(&notify));
         let git_results = Arc::new(LastWriterWins::new());
@@ -272,6 +289,7 @@ impl App {
             git_results,
             git_dir,
             symbol_roots,
+            dirs_only: options.dirs_only,
             git_generation: 0,
             sources,
         }
@@ -746,7 +764,12 @@ impl App {
         self.index.clear();
         self.state.items.clear();
         self.state.last_file_update = None;
-        self.indexer = Some(start_indexer(&self.config, &self.index_roots, &self.index));
+        self.indexer = Some(start_indexer(
+            &self.config,
+            &self.index_roots,
+            self.dirs_only,
+            &self.index,
+        ));
         // Symbols are indexed again on the next `:`
         self.symbols = None;
         self.state.last_symbol_status = None;
