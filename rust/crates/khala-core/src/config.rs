@@ -156,6 +156,9 @@ pub struct Config {
 
     /// From `commands/*.ini` in the user and system data dirs
     pub custom_actions: Vec<CustomActionDef>,
+    /// From `sources/*.ini` in the user and system data dirs, see
+    /// [`crate::sources`]
+    pub sources: Vec<crate::sources::SourceDef>,
     /// The file this config was loaded from
     pub config_path: PathBuf,
 }
@@ -203,6 +206,7 @@ impl Default for Config {
             .map(String::from)
             .collect(),
             custom_actions: Vec::new(),
+            sources: Vec::new(),
             config_path: PathBuf::new(),
         }
     }
@@ -408,6 +412,11 @@ pub fn load_config_from(path: &Path, data_dir: &Path) -> ConfigLoadResult {
         &[data_dir.join("commands"), config_dir.join("commands")],
         &cfg,
     );
+    cfg.sources = crate::sources::load_sources(
+        &[data_dir.join("sources"), config_dir.join("sources")],
+        &cfg.default_shell,
+        &mut warnings,
+    );
 
     ConfigLoadResult {
         config: cfg,
@@ -527,7 +536,7 @@ fn load_theme_over(name: &str, theme_dirs: &[PathBuf], base: Theme) -> Result<Th
 /// empty lines, lines starting with `#` and lines without `=` are skipped.
 /// Repeated keys are kept in file order. Deviation: a trailing `\r` is
 /// stripped from every line.
-struct Ini(Vec<(String, String)>);
+pub(crate) struct Ini(Vec<(String, String)>);
 
 impl Ini {
     fn parse(path: &Path) -> Self {
@@ -537,7 +546,7 @@ impl Ini {
         Self::parse_str(&text)
     }
 
-    fn parse_str(text: &str) -> Self {
+    pub(crate) fn parse_str(text: &str) -> Self {
         let entries = text
             .split('\n')
             .map(|line| line.strip_suffix('\r').unwrap_or(line))
@@ -555,15 +564,15 @@ impl Ini {
             .map(|(_, v)| v.as_str())
     }
 
-    fn last<'a>(&'a self, key: &'a str) -> Option<&'a str> {
+    pub(crate) fn last<'a>(&'a self, key: &'a str) -> Option<&'a str> {
         self.all(key).last()
     }
 
-    fn string_or(&self, key: &str, default: String) -> String {
+    pub(crate) fn string_or(&self, key: &str, default: String) -> String {
         self.last(key).map(str::to_owned).unwrap_or(default)
     }
 
-    fn bool_or(&self, key: &str, default: bool) -> bool {
+    pub(crate) fn bool_or(&self, key: &str, default: bool) -> bool {
         self.last(key).map_or(default, |v| v == "true" || v == "1")
     }
 

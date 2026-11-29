@@ -121,14 +121,18 @@ fn clear_errors(state: &mut State) {
 
 /// Opens the context menu for the selected file item (file search only)
 fn try_open_context_menu(state: &mut State, config: &Config) -> bool {
-    if !matches!(state.mode, AppMode::FileSearch { .. }) {
+    if !matches!(
+        state.mode,
+        AppMode::FileSearch { .. } | AppMode::SourceSearch { .. }
+    ) {
         return false;
     }
     let Some(item) = state.selected_item() else {
         return false;
     };
     let Some(path) = item.path.clone() else {
-        return false;
+        // Custom source items without a path have their own actions
+        return crate::sources::try_open_menu(state);
     };
     let title = item.title.clone();
     state.items = make_file_actions(&path, config);
@@ -208,7 +212,10 @@ fn handle_key(state: &mut State, combo: KeyCombo, config: &Config) -> Vec<Event>
     }
 
     let in_file_search = matches!(state.mode, AppMode::FileSearch { .. });
-    let in_context_menu = matches!(state.mode, AppMode::ContextMenu { .. });
+    let in_context_menu = matches!(
+        state.mode,
+        AppMode::ContextMenu { .. } | AppMode::SourceMenu { .. }
+    );
     if in_file_search {
         // Context menu hotkeys work on the selected file directly
         if let Some(path) = state.selected_item().and_then(|i| i.path.as_deref()) {

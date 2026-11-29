@@ -33,13 +33,16 @@ pub enum Command {
     RemoveFileRecursive(PathBuf),
     CopyPathToClipboard(PathBuf),
     CopyContentToClipboard(PathBuf),
-    /// Copies this text (a commit hash, a branch name)
-    CopyText(String),
     ReloadIndex,
     CopyIsoTimestamp,
     CopyUnixTimestamp,
     CopyUuid,
     Custom(CustomCommand),
+    /// Copies this text (a commit hash, a branch name, a custom source
+    /// item's title, URL or id)
+    CopyText(String),
+    /// A custom source item's action, see [`crate::sources`]
+    Source(crate::sources::SourceCommand),
 }
 
 /// What a command asks the app to do afterwards
@@ -301,7 +304,6 @@ pub fn process_command(command: &Command, config: &Config) -> Result<Option<Effe
                 .map_err(|e| format!("Could not read file: {}: {e}", path.display()))?;
             platform::copy_to_clipboard(&String::from_utf8_lossy(&bytes))?
         }
-        Command::CopyText(text) => platform::copy_to_clipboard(text)?,
         Command::ReloadIndex => return Ok(Some(Effect::ReloadIndex)),
         Command::CopyIsoTimestamp => platform::copy_to_clipboard(&iso_timestamp(unix_now()))?,
         Command::CopyUnixTimestamp => platform::copy_to_clipboard(&unix_now().to_string())?,
@@ -316,6 +318,14 @@ pub fn process_command(command: &Command, config: &Config) -> Result<Option<Effe
             custom.stdout_to_clipboard,
             &custom.shell,
         )?,
+        Command::CopyText(text) => platform::copy_to_clipboard(text)?,
+        Command::Source(source) => {
+            if source.shell_cmd.is_empty() {
+                return Err("The source has no action".into());
+            }
+            platform::spawn_detached(source.command())
+                .map_err(|e| format!("Source action failed: {}: {e}", source.shell_cmd))?
+        }
     }
     Ok(None)
 }

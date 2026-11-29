@@ -87,7 +87,8 @@ pub fn preview_target(state: &State) -> Option<&Path> {
     match &state.mode {
         AppMode::FileSearch { .. }
         | AppMode::ContentSearch { .. }
-        | AppMode::SymbolSearch { .. } => state.selected_item()?.path.as_deref(),
+        | AppMode::SymbolSearch { .. }
+        | AppMode::SourceSearch { .. } => state.selected_item()?.path.as_deref(),
         AppMode::ContextMenu { selected_file, .. } => Some(selected_file),
         // The lens previews diffs: see `git_lens::preview_target`
         _ => None,
@@ -118,7 +119,9 @@ impl ViewOptions {
             area,
             self.prompt_top,
             self.preview
-                && (preview_target(state).is_some() || crate::git_lens::has_preview(state)),
+                && (preview_target(state).is_some()
+                    || crate::git_lens::has_preview(state)
+                    || crate::sources::preview_row(state).is_some()),
         )
     }
 }
@@ -191,6 +194,26 @@ pub fn key_hints(state: &State, options: ViewOptions) -> Hints {
             vec![("\u{23ce}", "run"), ("\u{2190}", "back")],
             vec![preview],
         ),
+        AppMode::SourceSearch { .. } => match state.selected_item() {
+            Some(item) if item.path.is_some() && options.emit => (
+                vec![
+                    ("\u{23ce}", "insert"),
+                    ("alt+\u{23ce}", "cd"),
+                    ("ctrl+e", "edit"),
+                    ("tab", "actions"),
+                ],
+                vec![preview],
+            ),
+            Some(item) if item.path.is_some() => (
+                vec![("\u{23ce}", "open"), ("tab", "actions")],
+                vec![preview],
+            ),
+            _ => (vec![("\u{23ce}", "run"), ("tab", "actions")], vec![preview]),
+        },
+        AppMode::SourceMenu { .. } => (
+            vec![("\u{23ce}", "run"), ("\u{2190}", "back")],
+            vec![preview],
+        ),
         AppMode::AppSearch { .. } | AppMode::CommandSearch { .. } => {
             (vec![("\u{23ce}", "run")], vec![])
         }
@@ -253,6 +276,10 @@ pub fn help_sections(options: ViewOptions) -> Vec<(&'static str, Vec<Hint>)> {
                 ("\u{2191}\u{2193}", "through the results"),
                 ("\u{21e7}\u{2191}\u{2193}", "scroll the preview a line"),
                 ("pgup/pgdn", "scroll the preview a page"),
+                (
+                    "alt+\u{2191}\u{2193}",
+                    "the previous/next match (#) or hunk (@) in the preview",
+                ),
             ],
         ),
         (
@@ -269,10 +296,7 @@ pub fn help_sections(options: ViewOptions) -> Vec<(&'static str, Vec<Hint>)> {
                 (">", "utility actions (as the first character)"),
                 ("!", "applications"),
                 ("#", "file contents, with ripgrep (a regex)"),
-                (
-                    "alt+\u{2191}\u{2193}",
-                    "  its previous/next match in the preview",
-                ),
+                (";", "custom sources; ;name only the one with that prefix"),
                 ("ctrl+g", "  one row per file / per match"),
                 ("esc, ctrl+c", "quit"),
             ],
@@ -283,10 +307,6 @@ pub fn help_sections(options: ViewOptions) -> Vec<(&'static str, Vec<Hint>)> {
                 (":", "definitions (functions, types...), with ctags"),
                 ("ctrl+u", "  the selected one's usages, as a # search"),
                 ("@", "git lens: changes, commits, branches (experimental)"),
-                (
-                    "alt+\u{2191}\u{2193}",
-                    "  the previous/next hunk in the preview",
-                ),
                 ("ctrl+d", "  the diff or the file"),
                 ("ctrl+s", "  stage/unstage the change"),
             ],
@@ -853,7 +873,30 @@ pub fn status_line(state: &State) -> Line<'static> {
                 Span::styled(text, dim),
             ])
         }
-        AppMode::ContextMenu { .. } => Line::default(),
+        AppMode::ContextMenu { .. } | AppMode::SourceMenu { .. } => Line::default(),
+        AppMode::SourceSearch { source, .. } => {
+            let Some(summary) = &state.source_summary else {
+                return Line::default();
+            };
+            let (icon, color) = if summary.running {
+                ("\u{27f3}", Color::Yellow)
+            } else {
+                ("\u{2713}", Color::Green)
+            };
+            let what = match source {
+                Some(title) => title.clone(),
+                None if summary.sources == 1 => "1 source".to_owned(),
+                None => format!("{} sources", summary.sources),
+            };
+            let mut text = format!(" {} \u{b7} {what}", state.items.len());
+            if summary.skipped > 0 {
+                text.push_str(&format!(" \u{b7} {} bad lines", summary.skipped));
+            }
+            Line::from(vec![
+                Span::styled(icon, Style::new().fg(color)),
+                Span::styled(text, dim),
+            ])
+        }
         AppMode::ContentSearch { query } => {
             if query.is_empty() {
                 return Line::default();
@@ -1048,7 +1091,9 @@ fn draw(
         ..layout.area
     };
 
-    // Results
+    // Results, with a tag column if custom source items are among them
+    let tags = crate::sources::has_tags(state);
+    let tag_width = if tags { crate::sources::TAG_WIDTH } else { 0 };
     for k in 0..layout.list_rows() {
         let index = state.visible_offset + k;
         let (Some(item), Some(y)) = (state.items.get(index), layout.item_y(k)) else {
@@ -1063,7 +1108,8 @@ fn draw(
             None => String::new(),
         };
         // File details only on request; apps and commands keep theirs
-        let description = options.file_details || item.path.is_none();
+        let description =
+            options.file_details || item.path.is_none() || state.source_row(index).is_some();
         let grep_row = matches!(state.mode, AppMode::ContentSearch { .. })
             .then(|| state.grep_rows.get(index))
             .flatten();
@@ -1080,15 +1126,21 @@ fn draw(
         } else if let Some(row) = git_row {
             crate::git_lens::row_line(row, query, list_width, selected, &hint)
         } else {
-            item_line(
+            let mut line = item_line(
                 item,
                 query,
-                list_width,
+                list_width.saturating_sub(tag_width),
                 selected,
                 &hint,
                 state.has_errors(),
                 description,
-            )
+            );
+            if tags {
+                // After the selection marker
+                let at = line.spans.len().min(1);
+                line.spans.insert(at, crate::sources::tag(state, index));
+            }
+            line
         };
         let row = Rect::new(area.x, y, list_width, 1);
         if selected {
@@ -1164,7 +1216,7 @@ fn draw_prompt(buf: &mut Buffer, area: Rect, y: u16, state: &State) -> Option<Po
             );
             None
         }
-        AppMode::ContextMenu { title, .. } => {
+        AppMode::ContextMenu { title, .. } | AppMode::SourceMenu { title, .. } => {
             buf.set_stringn(area.x, y, PROMPT, usize::from(area.width), prompt_style);
             let title = format!("{title} \u{203a} Actions");
             let room = usize::from(area.width.saturating_sub(MARKER_WIDTH));
@@ -1997,5 +2049,57 @@ mod tests {
         assert!(text.ends_with("Ctrl+1"));
         assert!(text.contains('\u{2026}'));
         assert!(!text.contains("desc"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn source_items_get_a_tag_and_a_preview() {
+        let dir = tempfile::tempdir().unwrap();
+        let def = khala_core::sources::parse_source(
+            "ssh",
+            "title=ssh\naction=ssh \"$ID\"\n\
+             list_cmd=printf '%s\\n' '{\"title\":\"staging-db\",\"description\":\"10.0.4.12\"}'\n",
+            "sh",
+            &mut Vec::new(),
+        )
+        .unwrap();
+        let config = Config {
+            index_roots: [dir.path().to_path_buf()].into(),
+            sources: vec![def],
+            ..Config::default()
+        };
+        let mut app = App::new(
+            config,
+            AppOptions {
+                history_path: Some(dir.path().join("history.txt")),
+                desktop_apps: Some(vec![]),
+                sources_cache_dir: Some(dir.path().join("cache")),
+                ..AppOptions::default()
+            },
+            Arc::new(|| {}),
+        );
+        type_text(&mut app, ";stag");
+        settle(&mut app, |s| {
+            s.items.len() == 1 && !s.source_summary.as_ref().unwrap().running
+        });
+        let row = crate::sources::preview_row(app.state()).unwrap();
+        let preview = crate::sources::details(row);
+        let opts = ViewOptions {
+            preview: true,
+            ..OPTS
+        };
+        let (rows, _, _) = screen_with_preview(&app, 100, 12, opts, Some(&preview));
+        // Bottom-up: the row is right above the prompt with the status
+        assert!(rows[10].contains("\u{2713} 1 \u{b7} 1 source"), "{rows:?}");
+        assert!(
+            rows[9].starts_with("> ssh   staging-db  10.0.4.12"),
+            "{rows:?}"
+        );
+        assert!(rows[0].contains("ssh \u{b7} staging-db"), "{rows:?}");
+        assert!(
+            rows.iter().any(|r| r.contains("\u{23ce}  ssh staging-db")),
+            "{rows:?}"
+        );
+        assert!(rows[11].contains("\u{23ce} run  tab actions"), "{rows:?}");
     }
 }

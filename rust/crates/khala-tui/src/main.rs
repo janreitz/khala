@@ -11,6 +11,7 @@ mod emit;
 mod git_lens;
 mod input;
 mod preview;
+mod sources;
 mod symbol_view;
 mod view;
 
@@ -33,6 +34,7 @@ use ratatui::crossterm::terminal::{
 };
 use ratatui::crossterm::{cursor, execute};
 use ratatui::layout::Rect;
+use sources::SourcePreviewer;
 use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::{self, IsTerminal, Write};
@@ -60,8 +62,9 @@ Usage: khala-tui [--bottom] [--config PATH] [--root DIR]... [--emit | --print]
 
 Lists the files below the roots, then type to search them, `>` for utility
 actions, `!` for applications, `#` for file contents, `:` for symbols
-(needs universal-ctags), `@` for the git lens (experimental) of the
-repository the (only) root or the current directory is in.
+(needs universal-ctags), `;` for custom sources, `@` for the git lens
+(experimental) of the repository the (only) root or the current
+directory is in.
 Enter runs, Tab/Right opens the actions of a file, Esc or Ctrl+C quits.
 With --emit/--print the exit status is 0 if something was picked, else 130.";
 
@@ -274,6 +277,7 @@ fn run(
     app: &mut App,
     rx: &mpsc::Receiver<Msg>,
     previewer: &Previewer,
+    source_previewer: &SourcePreviewer,
     prompt_top: bool,
     output: OutputMode,
 ) -> io::Result<Option<Pick>> {
@@ -323,7 +327,26 @@ fn run(
         if let Some(target) = &target {
             previewer.request(target);
         }
-        let preview = target.as_ref().and_then(|target| previewer.get(target));
+        // Custom source items without a path: their fields or preview_cmd
+        let source_row = options
+            .preview
+            .then(|| sources::preview_row(app.state()))
+            .flatten()
+            .filter(|_| target.is_none())
+            .cloned();
+        if let Some(row) = &source_row {
+            source_previewer.request(row);
+        }
+        let preview = match &source_row {
+            Some(row) => source_previewer.get(row),
+            None => target.as_ref().and_then(|target| previewer.get(target)),
+        };
+        // A source item is identified by its key, for the scroll state
+        let target = target.or_else(|| {
+            source_row
+                .as_ref()
+                .map(|row| Target::File(PathBuf::from(&row.key)))
+        });
         let row = target.clone().map(|target| (target, app.state().selected));
         if row != hit_row {
             options.preview_hit = 0;
@@ -497,6 +520,12 @@ fn run(
                     };
                     return Ok(Some(pick));
                 }
+                // A source action runs in this terminal, once it's restored
+                if output == OutputMode::Run
+                    && let Some(command) = emit::source_command_for(&input, app.state())
+                {
+                    return Ok(Some(Pick::Source(command)));
+                }
                 if app.handle(input).iter().any(is_exit) {
                     return Ok(None);
                 }
@@ -579,6 +608,12 @@ fn main() {
             let _ = tx.send(Msg::PreviewReady);
         })
     };
+    let source_previewer = {
+        let tx = tx.clone();
+        SourcePreviewer::new(move || {
+            let _ = tx.send(Msg::PreviewReady);
+        })
+    };
 
     // The thread ends with the process: it can't be woken out of `read`
     std::thread::spawn(move || {
@@ -595,6 +630,7 @@ fn main() {
         &mut app,
         &rx,
         &previewer,
+        &source_previewer,
         args.prompt_top,
         args.output,
     );
@@ -605,6 +641,9 @@ fn main() {
         Err(e) => {
             eprintln!("khala-tui: {e}");
             std::process::exit(1);
+        }
+        Ok(Some(Pick::Source(command))) if args.output == OutputMode::Run => {
+            run_in_terminal(&command)
         }
         // Only now, with the terminal restored, so nothing mixes with drawing
         Ok(Some(pick)) => {
@@ -634,6 +673,18 @@ fn preview_target(state: &khala_app::State, git_file: bool) -> Option<Target> {
         return git_lens::preview_target(state, git_file);
     }
     view::preview_target(state).map(Target::from)
+}
+
+/// Runs a custom source's action in this terminal (`ssh host` wants it) and
+/// exits with its status
+fn run_in_terminal(command: &khala_core::sources::SourceCommand) -> ! {
+    match command.command().status() {
+        Ok(status) => std::process::exit(status.code().unwrap_or(1)),
+        Err(e) => {
+            eprintln!("khala-tui: {}: {e}", command.shell_cmd);
+            std::process::exit(1);
+        }
+    }
 }
 
 /// `--root` directories as absolute paths, so results are absolute too.
