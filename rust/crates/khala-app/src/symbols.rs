@@ -74,13 +74,13 @@ pub fn error_item(error: &str) -> Item {
     }
 }
 
-#[cfg(test)]
+// The paths in these tests are Unix paths
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::path::Path;
     use std::sync::Arc;
 
-    #[cfg(unix)]
     #[test]
     fn rows_open_the_definition_and_show_relative_paths() {
         let symbols = vec![
