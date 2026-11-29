@@ -281,7 +281,7 @@ mod tests {
         let roots = [PathBuf::from("/r")];
         let (items, rows) = convert_grep_update(&update, &roots, false);
         assert_eq!(rows.len(), 3);
-        assert_eq!(items[0].title, format!("a.rs:1  text 1"));
+        assert_eq!(items[0].title, "a.rs:1  text 1");
         assert_eq!(
             items[2].command,
             Command::OpenFileAt {
