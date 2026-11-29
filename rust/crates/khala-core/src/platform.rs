@@ -158,6 +158,12 @@ pub fn run_command(args: &[String]) -> Result<(), String> {
     sys::spawn_detached(command).map_err(|e| format!("Failed to launch command: {program}: {e}"))
 }
 
+/// Spawns `command` detached, like [`run_command`]: no stdio, survives
+/// khala exiting, never a zombie
+pub fn spawn_detached(command: Command) -> std::io::Result<()> {
+    sys::spawn_detached(command)
+}
+
 /// Environment variables a custom command sees for its target. `EXTENSION`
 /// includes the leading dot (`.txt`, like C++ `path::extension()`), and is
 /// empty for files without one.

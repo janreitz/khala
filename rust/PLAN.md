@@ -154,6 +154,19 @@ The p99 on `/` is the 2nd-4th character of very unselective queries
 follow-up: cap refinement work when the base match set is huge, or rank
 the visible top first and count the rest after.
 
+Custom sources (`sources/*.ini`, `;` prefix; README "Custom Sources"):
+`khala-core/src/sources.rs` parses the files and runs each `list_cmd` on
+a thread (lazily: mixed sources at start, the others on first `;`),
+caching lists on disk for `refresh` seconds; `khala-app/src/sources.rs`
+routes, ranks and mixes; `khala-tui/src/sources.rs` draws the tag column
+and runs `preview_cmd` on its own worker. Items are keyed
+`source:<name>:<id or title>` (`State::item_key`) for frecency.
+Follow-ups:
+- egui shows source items but no tag column, and runs actions detached
+  (no terminal), so `ssh "$ID"` needs a terminal wrapper there.
+- `list_cmd` isn't told the index roots (the projects sample scans `$HOME`).
+- Killing a source on exit kills the shell, not its pipeline's children.
+
 Follow-ups from Phase 3:
 - `spawn_detached` uses null stdio, so terminal editors (`editor = vim`)
   can't work from khala-tui.

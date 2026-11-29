@@ -10,6 +10,7 @@
 mod emit;
 mod input;
 mod preview;
+mod sources;
 mod view;
 
 use emit::{OutputMode, Pick};
@@ -31,6 +32,7 @@ use ratatui::crossterm::terminal::{
 };
 use ratatui::crossterm::{cursor, execute};
 use ratatui::layout::Rect;
+use sources::SourcePreviewer;
 use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::{self, IsTerminal, Write};
@@ -57,7 +59,7 @@ Usage: khala-tui [--bottom] [--config PATH] [--root DIR]... [--emit | --print]
   -h, --help      show this help
 
 Lists the files below the roots, then type to search them, `>` for utility
-actions, `!` for applications.
+actions, `!` for applications, `#` for contents, `;` for custom sources.
 Enter runs, Tab/Right opens the actions of a file, Esc or Ctrl+C quits.
 With --emit/--print the exit status is 0 if something was picked, else 130.";
 
@@ -270,6 +272,7 @@ fn run(
     app: &mut App,
     rx: &mpsc::Receiver<Msg>,
     previewer: &Previewer,
+    source_previewer: &SourcePreviewer,
     prompt_top: bool,
     output: OutputMode,
 ) -> io::Result<Option<Pick>> {
@@ -315,6 +318,17 @@ fn run(
         if let Some(path) = &target {
             previewer.request(path);
         }
+        // Custom source items without a path: their fields or preview_cmd
+        let source_row = options
+            .preview
+            .then(|| sources::preview_row(app.state()))
+            .flatten()
+            .filter(|_| target.is_none())
+            .cloned();
+        if let Some(row) = &source_row {
+            source_previewer.request(row);
+        }
+        let target = target.or_else(|| source_row.as_ref().map(|row| PathBuf::from(&row.key)));
         let row = target.clone().map(|path| (path, app.state().selected));
         if row != hit_row {
             options.preview_hit = 0;
@@ -334,7 +348,10 @@ fn run(
             options.preview_scroll = index.map_or(0, |i| i.saturating_sub(rows / 3));
             scrolled = shown;
         }
-        let preview = target.and_then(|path| previewer.get(&path));
+        let preview = match &source_row {
+            Some(row) => source_previewer.get(row),
+            None => target.and_then(|path| previewer.get(&path)),
+        };
         terminal.draw(|frame| view::render(frame, app, options, preview.as_deref()))?;
 
         // Block for one message, then take everything that's already queued
@@ -468,6 +485,12 @@ fn run(
                     };
                     return Ok(Some(pick));
                 }
+                // A source action runs in this terminal, once it's restored
+                if output == OutputMode::Run
+                    && let Some(command) = emit::source_command_for(&input, app.state())
+                {
+                    return Ok(Some(Pick::Source(command)));
+                }
                 if app.handle(input).iter().any(is_exit) {
                     return Ok(None);
                 }
@@ -543,6 +566,12 @@ fn main() {
             let _ = tx.send(Msg::PreviewReady);
         })
     };
+    let source_previewer = {
+        let tx = tx.clone();
+        SourcePreviewer::new(move || {
+            let _ = tx.send(Msg::PreviewReady);
+        })
+    };
 
     // The thread ends with the process: it can't be woken out of `read`
     std::thread::spawn(move || {
@@ -559,6 +588,7 @@ fn main() {
         &mut app,
         &rx,
         &previewer,
+        &source_previewer,
         args.prompt_top,
         args.output,
     );
@@ -569,6 +599,9 @@ fn main() {
         Err(e) => {
             eprintln!("khala-tui: {e}");
             std::process::exit(1);
+        }
+        Ok(Some(Pick::Source(command))) if args.output == OutputMode::Run => {
+            run_in_terminal(&command)
         }
         // Only now, with the terminal restored, so nothing mixes with drawing
         Ok(Some(pick)) => {
@@ -588,6 +621,18 @@ fn main() {
         }
         Ok(None) if args.output != OutputMode::Run => std::process::exit(130),
         Ok(None) => {}
+    }
+}
+
+/// Runs a custom source's action in this terminal (`ssh host` wants it) and
+/// exits with its status
+fn run_in_terminal(command: &khala_core::sources::SourceCommand) -> ! {
+    match command.command().status() {
+        Ok(status) => std::process::exit(status.code().unwrap_or(1)),
+        Err(e) => {
+            eprintln!("khala-tui: {}: {e}", command.shell_cmd);
+            std::process::exit(1);
+        }
     }
 }
 

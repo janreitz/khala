@@ -38,6 +38,10 @@ pub enum Command {
     CopyUnixTimestamp,
     CopyUuid,
     Custom(CustomCommand),
+    /// Copies the text (a custom source item's title, URL or id)
+    CopyText(String),
+    /// A custom source item's action, see [`crate::sources`]
+    Source(crate::sources::SourceCommand),
 }
 
 /// What a command asks the app to do afterwards
@@ -313,6 +317,14 @@ pub fn process_command(command: &Command, config: &Config) -> Result<Option<Effe
             custom.stdout_to_clipboard,
             &custom.shell,
         )?,
+        Command::CopyText(text) => platform::copy_to_clipboard(text)?,
+        Command::Source(source) => {
+            if source.shell_cmd.is_empty() {
+                return Err("The source has no action".into());
+            }
+            platform::spawn_detached(source.command())
+                .map_err(|e| format!("Source action failed: {}: {e}", source.shell_cmd))?
+        }
     }
     Ok(None)
 }

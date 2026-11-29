@@ -65,6 +65,9 @@ fn command_index(c: &Command) -> usize {
         Command::Custom(_) => 11,
         // Rust-only: content search matches
         Command::OpenFileAt { .. } => 12,
+        // Rust-only: custom sources
+        Command::CopyText(_) => 13,
+        Command::Source(_) => 14,
     }
 }
 
@@ -91,6 +94,8 @@ fn mode_desc(mode: &AppMode) -> String {
         AppMode::CommandSearch { query } => format!("CommandSearch:{query}"),
         // Rust-only: the `#` prefix
         AppMode::ContentSearch { query } => format!("ContentSearch:{query}"),
+        AppMode::SourceSearch { query, .. } => format!("SourceSearch:{query}"),
+        AppMode::SourceMenu { title, .. } => format!("SourceMenu:{title}"),
         AppMode::Error => "Error".into(),
     }
 }

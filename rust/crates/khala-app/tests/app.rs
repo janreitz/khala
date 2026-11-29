@@ -128,6 +128,7 @@ fn fixture_with(
             empty_query_lists_all: false,
             relative_paths: false,
             group_matches: false,
+            sources_cache_dir: Some(dir.path().join("sources-cache")),
         },
         notify,
     );
@@ -672,4 +673,106 @@ fn hash_prefix_searches_contents_with_rg() {
             .is_some_and(|i| i.title.ends_with("notes.txt"))
     });
     f.app.shutdown();
+}
+
+#[cfg(unix)]
+fn source(name: &str, text: &str) -> khala_core::sources::SourceDef {
+    khala_core::sources::parse_source(name, text, "sh", &mut Vec::new()).unwrap()
+}
+
+/// Two sources: `ssh` hosts (prefix `ssh`, mixed into file search) and a
+/// project with a path
+#[cfg(unix)]
+fn source_fixture() -> Fixture {
+    fixture_with(false, true, &["staging.tfvars"], vec![], |config| {
+        config.sources = vec![
+            source(
+                "proj",
+                "title=Projects\ntag=proj\nlist_cmd=printf '%s\\n' '{\"title\":\"infra-stage\",\"path\":\"/nonexistent/infra-stage\"}'\n",
+            ),
+            source(
+                "ssh",
+                "title=ssh\nprefix=ssh\nmix=true\naction=ssh \"$ID\"\n\
+                 list_cmd=printf '%s\\n' '{\"title\":\"staging-db\",\"id\":\"db\",\"url\":\"u\"}' bad '{\"title\":\"prod-web\"}'\n",
+            ),
+        ];
+    })
+}
+
+#[cfg(unix)]
+#[test]
+fn sources_are_searched_by_prefix() {
+    let mut f = source_fixture();
+    type_text(&mut f.app, ";");
+    f.wait_until(|app| {
+        app.state().items.len() == 3
+            && app
+                .state()
+                .source_summary
+                .as_ref()
+                .is_some_and(|s| !s.running)
+    });
+    let state = f.app.state();
+    assert_eq!(
+        state.mode,
+        AppMode::SourceSearch {
+            query: String::new(),
+            source: None
+        }
+    );
+    assert_eq!(state.source_summary.as_ref().unwrap().skipped, 1);
+    let titles: Vec<_> = state.items.iter().map(|i| i.title.as_str()).collect();
+    assert_eq!(titles, ["infra-stage", "staging-db", "prod-web"]);
+    assert_eq!(state.item_key(1), Some("source:ssh:db"));
+    // A path item is a file
+    assert_eq!(
+        state.items[0].command,
+        Command::OpenFile("/nonexistent/infra-stage".into())
+    );
+
+    // The prefix picks one source; the rest is the query
+    type_text(&mut f.app, "ssh stg");
+    let state = f.app.state();
+    assert_eq!(
+        state.mode,
+        AppMode::SourceSearch {
+            query: "stg".into(),
+            source: Some("ssh".into())
+        }
+    );
+    assert_eq!(state.items.len(), 1);
+    let Command::Source(cmd) = &state.items[0].command else {
+        panic!("{:?}", state.items[0].command)
+    };
+    assert_eq!(cmd.command_line(), "ssh db");
+
+    // Tab: its actions; Left: back to the search
+    f.app.handle(key(Key::Tab));
+    let state = f.app.state();
+    assert!(matches!(state.mode, AppMode::SourceMenu { .. }));
+    let menu: Vec<_> = state.items.iter().map(|i| i.title.as_str()).collect();
+    assert_eq!(menu, ["Run", "Copy Title", "Copy URL", "Copy ID"]);
+    assert_eq!(state.items[3].command, Command::CopyText("db".into()));
+    f.app.handle(key(Key::Left));
+    assert!(matches!(f.app.state().mode, AppMode::SourceSearch { .. }));
+    assert_eq!(f.app.state().items.len(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn mixed_sources_join_file_search() {
+    let mut f = source_fixture();
+    type_text(&mut f.app, "stag");
+    f.wait_until(|app| app.state().items.len() == 2);
+    let state = f.app.state();
+    let keys: Vec<_> = (0..2).map(|i| state.item_key(i)).collect();
+    // One file, and the ssh host (projects aren't mixed)
+    assert!(keys.contains(&Some("source:ssh:db")), "{keys:?}");
+    assert!(keys.contains(&None), "{keys:?}");
+    assert!(
+        state
+            .items
+            .iter()
+            .any(|i| i.title.contains("staging.tfvars"))
+    );
 }

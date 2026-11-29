@@ -20,6 +20,19 @@ pub enum AppMode {
     CommandSearch { query: String },
     /// `#` prefix: file contents, searched by ripgrep (`khala_core::grep`)
     ContentSearch { query: String },
+    /// `;` prefix: items of the custom sources (`;<prefix> ` for one),
+    /// see [`crate::sources`]
+    SourceSearch {
+        query: String,
+        /// The title of the source the prefix picked, if it did
+        source: Option<String>,
+    },
+    /// Actions for a source item without a path (Tab), see
+    /// [`crate::sources::try_open_menu`]
+    SourceMenu {
+        title: String,
+        row: Box<crate::sources::SourceRow>,
+    },
     /// Errors are shown as items until the input changes
     Error,
 }
@@ -58,6 +71,11 @@ pub struct State {
     pub last_grep_update: Option<GrepUpdate>,
     /// In content search, what each item stands for (same order)
     pub grep_rows: Vec<crate::files::GrepRow>,
+    /// In source search and file search, which items are custom source
+    /// items (same order); see [`State::source_row`]
+    pub source_rows: Vec<Option<crate::sources::SourceRow>>,
+    /// The sources searched, for the status line in source search
+    pub source_summary: Option<crate::sources::SourceSummary>,
 
     pub history: Vec<String>,
     pub history_navigation: Option<HistoryNavigation>,
@@ -81,6 +99,8 @@ impl State {
             last_file_update: None,
             last_grep_update: None,
             grep_rows: Vec::new(),
+            source_rows: Vec::new(),
+            source_summary: None,
             history,
             history_navigation: None,
         }
@@ -88,6 +108,26 @@ impl State {
 
     pub fn selected_item(&self) -> Option<&Item> {
         self.items.get(self.selected)
+    }
+
+    /// The custom source item at `index`, if it is one
+    pub fn source_row(&self, index: usize) -> Option<&crate::sources::SourceRow> {
+        let in_list = matches!(
+            self.mode,
+            AppMode::FileSearch { .. } | AppMode::SourceSearch { .. }
+        );
+        // Items replaced without their rows (a menu, errors) have none
+        if !in_list || self.source_rows.len() != self.items.len() {
+            return None;
+        }
+        self.source_rows.get(index)?.as_ref()
+    }
+
+    /// A stable string identity of the item at `index`, for ranking by
+    /// use: `source:<name>:<id>` for custom source items. `None` for others
+    /// (files are best keyed by their path).
+    pub fn item_key(&self, index: usize) -> Option<&str> {
+        self.source_row(index).map(|row| row.key.as_str())
     }
 
     /// Switches to error mode (if not already there) and adds `error` as an

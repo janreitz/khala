@@ -1,7 +1,7 @@
 name: Rust Release
 
 # Standalone archives of the Rust frontends (khala-egui, khala-tui) with the
-# themes and commands next to them (the portable layout khala_data_dir()
+# themes, commands and sources next to them (the portable layout khala_data_dir()
 # finds). Tags `v*` publish them to the GitHub release; a manual run only
 # uploads them as workflow artifacts.
 
@@ -103,7 +103,7 @@ jobs:
         exe=""; [ "$RUNNER_OS" = Windows ] && exe=.exe
         cp target/${{ matrix.target }}/release/khala-egui$exe \
            target/${{ matrix.target }}/release/khala-tui$exe $dir/
-        cp -r ../themes ../commands ../README.md $dir/
+        cp -r ../themes ../commands ../sources ../README.md $dir/
         cd ../dist
         if [ "${{ matrix.archive }}" = zip ]; then
           7z a -tzip $name.zip $name >/dev/null

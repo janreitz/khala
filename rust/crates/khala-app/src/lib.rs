@@ -32,6 +32,7 @@
 pub mod files;
 pub mod input;
 pub mod layout;
+pub mod sources;
 pub mod state;
 pub mod update;
 
@@ -46,9 +47,10 @@ use khala_core::grep::{Grep, GrepUpdate};
 use khala_core::history::{load_history, save_history};
 use khala_core::index::StreamingIndex;
 use khala_core::indexer::{ScanOptions, scan_streaming};
-use khala_core::platform::history_path;
+use khala_core::platform::{history_path, user_data_dir};
 use khala_core::ranker::{Notify, RankerOptions, ResultUpdate, StreamingRanker, rank_top_n};
 use khala_core::slot::LastWriterWins;
+use khala_core::sources::Sources;
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -94,6 +96,9 @@ pub struct AppOptions {
     /// One content search row per file instead of per match, see
     /// [`App::set_group_matches`]
     pub group_matches: bool,
+    /// Where custom source lists are cached between runs; `None` means
+    /// `<user data dir>/sources`
+    pub sources_cache_dir: Option<PathBuf>,
 }
 
 struct Indexer {
@@ -124,6 +129,8 @@ pub struct App {
     items_are_files: bool,
     relative_paths: bool,
     group_matches: bool,
+    /// Custom sources (`sources/*.ini`), see [`sources`]
+    sources: Sources,
 }
 
 fn start_indexer(
@@ -175,6 +182,16 @@ impl App {
         let indexer = Some(start_indexer(&config, &index_roots, &index));
         let grep_results = Arc::new(LastWriterWins::new());
         let grep = Grep::new(Arc::clone(&grep_results), Arc::clone(&notify));
+        let sources = Sources::new(
+            config.sources.clone(),
+            Some(
+                options
+                    .sources_cache_dir
+                    .unwrap_or_else(|| user_data_dir().join("sources")),
+            ),
+            Arc::clone(&notify),
+        );
+        ensure_mixed(&sources);
         let ranker = StreamingRanker::with_options(
             Arc::clone(&index),
             Arc::clone(&results),
@@ -205,6 +222,7 @@ impl App {
             items_are_files: false,
             relative_paths: options.relative_paths,
             group_matches: options.group_matches,
+            sources,
         }
     }
 
@@ -255,11 +273,8 @@ impl App {
             return;
         }
         self.relative_paths = relative;
-        if self.items_are_files
-            && matches!(self.state.mode, AppMode::FileSearch { .. })
-            && let Some(update) = &self.state.last_file_update
-        {
-            self.state.items = files::convert_file_results(&update.results, &self.path_roots());
+        if self.items_are_files && matches!(self.state.mode, AppMode::FileSearch { .. }) {
+            self.show_file_results();
         }
         self.refresh_grep_items();
     }
@@ -344,11 +359,15 @@ impl App {
 
     /// Leaving the context menu restores the file results
     fn on_context_menu_toggled(&mut self) {
+        // Back from a source item's actions: to the source search
+        if matches!(self.state.mode, AppMode::FileSearch { .. })
+            && sources::route(&self.state.input, self.sources.defs()).is_some()
+        {
+            self.on_input_changed();
+            return;
+        }
         if matches!(self.state.mode, AppMode::FileSearch { .. }) {
-            self.state.items = match &self.state.last_file_update {
-                Some(update) => files::convert_file_results(&update.results, &self.path_roots()),
-                None => Vec::new(),
-            };
+            self.show_file_results();
             self.items_are_files = true;
             self.state.selected = 0;
             self.state.visible_offset = 0;
@@ -384,7 +403,23 @@ impl App {
             self.state.last_grep_update = None;
             self.state.grep_rows.clear();
         }
-        if let Some(query) = input.strip_prefix('>') {
+        // File results keep theirs until the next ones come
+        if !self.items_are_files {
+            self.state.source_rows.clear();
+        }
+        self.state.source_summary = None;
+        if let Some(route) = sources::route(&input, self.sources.defs()) {
+            self.ranker.pause();
+            for &i in &route.sources {
+                self.sources.ensure(i);
+            }
+            self.state.mode = AppMode::SourceSearch {
+                query: route.query.to_owned(),
+                source: route.source.clone(),
+            };
+            sources::show_search(&mut self.state, &self.sources, &route);
+            self.items_are_files = false;
+        } else if let Some(query) = input.strip_prefix('>') {
             self.ranker.pause();
             self.state.mode = AppMode::CommandSearch {
                 query: query.to_owned(),
@@ -463,7 +498,7 @@ impl App {
     /// applies them to the state. Returns whether the state changed (the
     /// frontend should redraw).
     pub fn poll_results(&mut self) -> bool {
-        let grep_changed = self.poll_grep();
+        let grep_changed = self.poll_grep() | self.poll_sources();
         let Some(update) = self.results.take() else {
             return grep_changed;
         };
@@ -471,10 +506,51 @@ impl App {
         {
             return grep_changed;
         }
-        self.state.items = files::convert_file_results(&update.results, &self.path_roots());
         self.state.last_file_update = Some(update);
+        self.show_file_results();
         self.items_are_files = true;
         true
+    }
+
+    /// The last file results as items, with the mixed-in source items
+    fn show_file_results(&mut self) {
+        let Some(update) = &self.state.last_file_update else {
+            self.state.items.clear();
+            self.state.source_rows.clear();
+            return;
+        };
+        let files = files::convert_file_results(&update.results, &self.path_roots());
+        let scores: Vec<f32> = update.results.iter().map(|r| r.score).collect();
+        let (items, rows) = sources::mix(files, &scores, &self.sources, &self.state.input);
+        self.state.items = items;
+        self.state.source_rows = rows;
+    }
+
+    /// Shows source lists that changed, in source search or mixed into
+    /// file search
+    fn poll_sources(&mut self) -> bool {
+        if !self.sources.take_changed() {
+            return false;
+        }
+        match &self.state.mode {
+            AppMode::SourceSearch { .. } => {
+                let input = self.state.input.clone();
+                if let Some(route) = sources::route(&input, self.sources.defs()) {
+                    sources::show_search(&mut self.state, &self.sources, &route);
+                }
+                true
+            }
+            AppMode::FileSearch { query } if self.items_are_files && !query.is_empty() => {
+                self.show_file_results();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Custom source items: the definitions and what they've listed
+    pub fn sources(&self) -> &Sources {
+        &self.sources
     }
 
     /// Takes the latest content search update, if it's for the current
@@ -507,8 +583,13 @@ impl App {
         state.history_navigation = None;
         state.items.clear();
         state.last_file_update = None;
+        state.source_rows.clear();
+        state.source_summary = None;
         self.items_are_files = true;
         self.file_query.clear();
+        // `refresh=0` sources list again for the next activation
+        self.sources.activate();
+        ensure_mixed(&self.sources);
         self.ranker
             .update_request(String::new(), self.required_count());
         self.ranker.resume();
@@ -541,9 +622,13 @@ impl App {
         match &self.state.mode {
             AppMode::FileSearch { query }
             | AppMode::AppSearch { query }
-            | AppMode::CommandSearch { query } => Some(fuzzy::lowercase_query(query)),
+            | AppMode::CommandSearch { query }
+            | AppMode::SourceSearch { query, .. } => Some(fuzzy::lowercase_query(query)),
             // A regex, not a fuzzy query: the preview marks the line instead
-            AppMode::ContentSearch { .. } | AppMode::ContextMenu { .. } | AppMode::Error => None,
+            AppMode::ContentSearch { .. }
+            | AppMode::ContextMenu { .. }
+            | AppMode::SourceMenu { .. }
+            | AppMode::Error => None,
         }
     }
 
@@ -570,6 +655,15 @@ impl App {
             indexer.stop_and_join();
         }
         drop(self.ranker);
+    }
+}
+
+/// Starts the sources that are mixed into file search: they're needed at once
+fn ensure_mixed(sources: &Sources) {
+    for (i, def) in sources.defs().iter().enumerate() {
+        if def.mix {
+            sources.ensure(i);
+        }
     }
 }
 

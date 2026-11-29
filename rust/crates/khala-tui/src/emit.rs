@@ -18,10 +18,14 @@
 //!
 //! The bindings apply to file and directory results in file search; every
 //! other key (Tab for the action menu, `>` commands, ...) works as usual.
+//! A custom source item's action is emitted as `run` with its variables
+//! filled in (`ssh "$ID"` becomes `ssh staging-db`), so it lands in the
+//! history too; `--print` prints the item's URL or id.
 
 use khala_app::{AppMode, Input, MouseButton, State};
 use khala_core::actions::Command;
 use khala_core::keys::{Key, KeyCombo, Modifiers};
+use khala_core::sources::SourceCommand;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,14 +47,38 @@ pub enum Pick {
     Cd(PathBuf),
     /// Ctrl+E: open in `$EDITOR`, at the line of a content search match
     Edit(PathBuf, Option<u64>),
+    /// A custom source item's action (Enter, a click or Ctrl+digit on it,
+    /// or "Run" in its actions)
+    Source(SourceCommand),
+}
+
+/// The custom source action an input runs, if any: in every mode, since
+/// the item's actions offer it too
+pub fn source_command_for(input: &Input, state: &State) -> Option<SourceCommand> {
+    let index = match *input {
+        Input::Key(combo) if combo == KeyCombo::new(Key::Enter, Modifiers::NONE) => state.selected,
+        Input::Key(combo) => state.visible_offset + ctrl_digit_index(combo)?,
+        Input::ClickItem {
+            index,
+            button: MouseButton::Primary,
+        } => index,
+        _ => return None,
+    };
+    match &state.items.get(index)?.command {
+        Command::Source(command) => Some(command.clone()),
+        _ => None,
+    }
 }
 
 /// The pick an input makes in emit/print mode, if any. `None` means the
 /// input goes to the app as usual.
 pub fn pick_for(input: &Input, state: &State) -> Option<Pick> {
+    if let Some(command) = source_command_for(input, state) {
+        return Some(Pick::Source(command));
+    }
     if !matches!(
         state.mode,
-        AppMode::FileSearch { .. } | AppMode::ContentSearch { .. }
+        AppMode::FileSearch { .. } | AppMode::ContentSearch { .. } | AppMode::SourceSearch { .. }
     ) {
         return None;
     }
@@ -99,6 +127,10 @@ fn ctrl_digit_index(combo: KeyCombo) -> Option<usize> {
 /// relative; `editor` is `$EDITOR`.
 pub fn render(pick: &Pick, mode: OutputMode, cwd: Option<&Path>, editor: Option<&str>) -> String {
     let target = match pick {
+        Pick::Source(command) if mode == OutputMode::Print => {
+            return format!("{}\n", command.value());
+        }
+        Pick::Source(command) => return format!("run\n{}", command.command_line()),
         Pick::Cd(path) if !path.is_dir() => path.parent().unwrap_or(path).to_path_buf(),
         Pick::Insert(path) | Pick::Cd(path) | Pick::Edit(path, _) => path.clone(),
     };
@@ -116,6 +148,7 @@ pub fn render(pick: &Pick, mode: OutputMode, cwd: Option<&Path>, editor: Option<
             let at = line.map(|l| format!(" +{l}")).unwrap_or_default();
             format!("run\n{}{at} {arg}", editor.unwrap_or("vi"))
         }
+        Pick::Source(_) => unreachable!("handled above"),
     }
 }
 
@@ -238,6 +271,49 @@ mod tests {
             ..file_item("x")
         });
         assert_eq!(pick_for(&key(Key::Enter, Modifiers::NONE), &state), None);
+    }
+
+    #[test]
+    fn source_actions_are_emitted_as_commands() {
+        let command = SourceCommand {
+            key: "source:ssh:db".into(),
+            shell_cmd: "ssh \"$ID\"".into(),
+            shell: "sh".into(),
+            env: vec![("ID".into(), "staging db".into())],
+        };
+        let mut state = state_with(&["/a"]);
+        state.mode = AppMode::SourceSearch {
+            query: String::new(),
+            source: None,
+        };
+        state.items.push(Item {
+            path: None,
+            command: Command::Source(command.clone()),
+            ..file_item("db")
+        });
+        // Paths are still inserted
+        assert_eq!(
+            pick_for(&key(Key::Enter, Modifiers::NONE), &state),
+            Some(Pick::Insert("/a".into()))
+        );
+        state.selected = 1;
+        let pick = pick_for(&key(Key::Enter, Modifiers::NONE), &state).unwrap();
+        assert_eq!(pick, Pick::Source(command.clone()));
+        assert_eq!(
+            render(&pick, OutputMode::Emit, None, None),
+            "run\nssh 'staging db'"
+        );
+        assert_eq!(render(&pick, OutputMode::Print, None, None), "staging db\n");
+        // Also from its actions menu, and by Ctrl+digit
+        state.mode = AppMode::Error;
+        assert_eq!(
+            source_command_for(&key(Key::Digit(2), Modifiers::CTRL), &state),
+            Some(command)
+        );
+        assert_eq!(
+            source_command_for(&key(Key::Tab, Modifiers::NONE), &state),
+            None
+        );
     }
 
     #[test]

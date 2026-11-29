@@ -44,6 +44,7 @@ fn test_config(custom_actions: Vec<CustomActionDef>) -> Config {
         ignore_dirs: Default::default(),
         ignore_dir_names: Default::default(),
         custom_actions,
+        sources: Vec::new(),
         config_path: PathBuf::new(),
     }
 }
